@@ -13,7 +13,7 @@ const permissions=['ohos.permission.GET_NETWORK_INFO','ohos.permission.INTERNET'
 if(process.argv.includes('--album'))permissions.push('ohos.permission.READ_IMAGEVIDEO')
 assert.deepEqual(descriptor.module.requestPermissions.map(p=>p.name).sort(),permissions)
 assert.equal(descriptor.app.versionName,'0.3.0')
-assert.equal(descriptor.app.versionCode,10008)
+assert.equal(descriptor.app.versionCode,10009)
 assert.equal(descriptor.module.abilities.find(a=>a.name==='EntryAbility').orientation, 'auto_rotation_restricted')
 assert.equal(descriptor.module.extensionAbilities[0].type,'form')
 for(const abc of ['ets/modules.abc','ets/widgets.abc'])assert(entry(abc).length>500)

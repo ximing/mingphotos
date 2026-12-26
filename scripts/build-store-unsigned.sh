@@ -3,10 +3,17 @@
 # Use a git archive of the intended revision to avoid local signing settings.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-IDE="${DEVECO_HOME:-/Applications/DevEco-Studio.app/Contents}"
-export DEVECO_SDK_HOME="$IDE/sdk"
-export JAVA_HOME="$IDE/jbr/Contents/Home"
-export PATH="$IDE/tools/node/bin:$IDE/tools/ohpm/bin:$JAVA_HOME/bin:$PATH"
+if [[ -n "${HARMONY_CLI_HOME:-}" ]]; then
+  export DEVECO_SDK_HOME="$HARMONY_CLI_HOME/sdk"
+  export PATH="$HARMONY_CLI_HOME/bin:$HARMONY_CLI_HOME/tool/node/bin:$PATH"
+  hvigor="$HARMONY_CLI_HOME/bin/hvigorw"
+else
+  IDE="${DEVECO_HOME:-/Applications/DevEco-Studio.app/Contents}"
+  export DEVECO_SDK_HOME="$IDE/sdk"
+  export JAVA_HOME="$IDE/jbr/Contents/Home"
+  export PATH="$IDE/tools/node/bin:$IDE/tools/ohpm/bin:$JAVA_HOME/bin:$PATH"
+  hvigor="$IDE/tools/hvigor/bin/hvigorw"
+fi
 node --input-type=module <<'JS'
 import {readFileSync} from 'node:fs'
 import {checkOriginals} from './scripts/check-originals.mjs'
@@ -24,6 +31,6 @@ if (permissions.join(',')!=='ohos.permission.GET_NETWORK_INFO,ohos.permission.IN
 }
 checkOriginals()
 JS
-"$IDE/tools/hvigor/bin/hvigorw" --mode project -p product=default -p buildMode=release assembleApp --no-daemon
+"$hvigor" --mode project -p product=default -p buildMode=release assembleApp --no-daemon
 node scripts/check-store-app.mjs
 echo '已构建未签名的发布候选包。正式提交还需发布签名与校验。'
