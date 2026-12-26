@@ -1,0 +1,124 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; media-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>映日 · 离线预览</title>
+<link rel="icon" href="LOGO_DATA">
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f5f5ef;color:#173a37;font-family:"PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;border:none;background:none;padding:0;cursor:pointer;touch-action:manipulation}
+button:focus-visible{outline:3px solid #d16b48;outline-offset:3px}
+svg{width:22px;height:22px;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;fill:none;vertical-align:middle;flex-shrink:0}
+main{width:min(1180px,92vw);margin:auto;padding:32px 0 22px}
+header,footer,.info,nav,.bar,.move,.mark,.heading,.coverTitle,.edition{display:flex;align-items:center}
+header,footer,.bar,.heading,.info{justify-content:space-between}
+header{margin-bottom:26px}.mark{font-size:26px;letter-spacing:3px;font-weight:700;gap:12px}.mark img{width:46px}
+.edition{gap:9px;font-size:13px;color:#536b66}.edition:before{content:'';width:7px;height:7px;border-radius:50%;background:#d77450}
+.content{display:grid;grid-template-columns:minmax(0,1fr) clamp(335px,32%,407px);gap:clamp(20px,4vw,57px)}
+#stage{background:#142d2d;border-radius:21px;overflow:hidden}.image{display:flex;position:relative;aspect-ratio:4/3;align-items:center;justify-content:center;touch-action:pan-y;background:#142d2d}
+.image img,video{width:100%;height:100%;object-fit:contain;display:block;position:absolute;inset:0;user-select:none;-webkit-user-drag:none}
+#start{display:flex;gap:7px;align-items:center;padding:12px 20px;background:#0c2528b3;color:white;backdrop-filter:blur(14px);border-radius:100px;font-size:14px;position:relative}
+#start:hover{background:#0c2528dc}#start svg{width:18px;height:18px}.info{padding:19px 25px 21px;color:white;gap:12px}.info h1{font-size:24px;margin:0 0 5px;letter-spacing:2px;font-family:"Songti SC","STSong",serif}
+small{font-size:12px;color:#c5d6d3}.move{gap:8px}.move button,#back{height:40px;width:40px;border-radius:50%;background:#ffffff14}
+.move button:hover{background:#ffffff26}.move button:disabled{opacity:.28;cursor:default}.move .on svg{color:#ff8866;fill:#ff8866}
+aside{display:flex;flex-direction:column;padding:8px 0}h2{font-size:26px;margin:0}.heading span{color:#768984;font-size:13px}
+nav{gap:10px;margin:18px 0 4px;justify-content:space-between}
+nav button{display:flex;align-items:center;justify-content:center;gap:7px;border-radius:24px;padding:11px 0;flex:1;font-weight:500;font-size:14px}
+nav button[aria-pressed=true]{background:#185d54;color:white}nav svg{height:17px;width:17px}
+h3{font-size:15px;font-weight:600;margin:25px 0 11px}.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px}
+.tile{position:relative;aspect-ratio:1;border-radius:9px;display:block}
+.tile[aria-current=true]{outline:2px solid #23665d;outline-offset:2px}
+.tile img{object-fit:cover;width:100%;height:100%;border-radius:9px;display:block}
+.tile:hover img{filter:brightness(1.08)}
+.tag{position:absolute;inset:auto auto 7px 7px;border-radius:20px;display:flex;align-items:center;gap:3px;background:#12293399;padding:4px 8px;color:white;font-size:11px}.tag svg{width:13px;height:13px}
+.heart{position:absolute;top:7px;right:7px;color:#ff8866}.heart svg{fill:currentColor;width:18px}
+.help{font-size:13px;line-height:1.9;color:#59716b;margin:24px 0 4px;max-width:32em}
+footer{margin-top:21px;color:#6c7c76;font-size:12px}footer button{font-size:13px}
+.widget{position:relative;margin:20px 0 0;aspect-ratio:2;width:100%;background:#dfebe4;border-radius:21px;overflow:hidden}
+.widget img{width:100%;height:100%;object-fit:cover;display:block}.widget span{position:absolute;inset:auto 0 0;padding:38px 18px 15px;color:white;background:linear-gradient(transparent,#0c222699);text-align:left;font-size:14px}
+#back,[hidden]{display:none!important}
+@media (max-width:760px){
+main{padding:22px 0;width:91vw}header{margin-bottom:24px}.mark{font-size:22px}.mark img{width:40px}
+.content{display:block}aside{padding:0}#stage{display:none}body.view #stage{display:flex;flex-direction:column;justify-content:center;position:fixed;z-index:5;inset:0;border-radius:0;background:#0c1314}
+body.view #back{display:block!important;position:absolute;left:15px;top:max(20px,env(safe-area-inset-top));color:white;z-index:1}
+.info{padding:18px}.info h1{font-size:20px}.move{gap:6px}.move button{height:36px;width:36px}.move svg{width:17px}.info small{font-size:11px}
+nav{position:fixed;bottom:0;left:0;right:0;z-index:3;padding:9px 15px max(10px,env(safe-area-inset-bottom));background:white;margin:0}nav button{flex-direction:column;padding:5px 0;font-size:12px}nav svg{width:21px;height:21px}nav button[aria-pressed=true]{color:#185d54;background:none;font-weight:bold}
+footer{padding-bottom:80px}.grid{gap:6px}body.view{overflow:hidden}.image{max-height:72vh}#tips{font-size:12px}}
+</style>
+<main>
+<header><div class="mark"><img src="LOGO_DATA" alt="">映日</div><div class="edition">离线交互预览</div></header>
+<div class="content">
+<section id="stage"><button id="back" aria-label="返回"></button><div class="image" id="image"><img id="still" alt=""><video id="movie" controls playsinline hidden></video><button id="start"></button></div>
+<div class="info"><div><h1 id="title"></h1><small id="date"></small></div>
+<div class="move"><button id="like" aria-label="加入桌面精选"></button><button id="prev" aria-label="上一项"></button><button id="next" aria-label="下一项"></button></div></div>
+</section>
+<aside><div class="heading"><h2>照片</h2><span id="count"></span></div>
+<nav aria-label="相册"></nav><div id="items"></div><p class="help" id="tips"></p></aside></div>
+<footer><span>只使用演示素材，未连接群晖</span><button id="reset">重置演示</button></footer>
+</main>
+<script>
+const frames=/*FRAMES*/[], $=id=>document.getElementById(id);
+const paths={
+heart:'<path d="M12 21C8 17.9 2 14.3 2 8.7 2 3.6 8.3 1.4 12 6c3.7-4.6 10-2.4 10 2.7 0 5.6-6 9.2-10 12.3Z"/>',
+prev:'<path d="m14 5-7 7 7 7"/>',next:'<path d="m10 5 7 7-7 7"/>',
+grid:'<rect x="3" y="3" width="7" height="7" rx="1.8"/><rect x="14" y="3" width="7" height="7" rx="1.8"/><rect x="3" y="14" width="7" height="7" rx="1.8"/><rect x="14" y="14" width="7" height="7" rx="1.8"/>',
+movie:'<rect x="2" y="4" width="20" height="16" rx="4"/><path d="m10 9 5 3-5 3z"/>',
+play:'<path d="M6 3v18l14-9Z" fill="currentColor" stroke="none"/>',
+live:'<circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="10.5" stroke-dasharray="1 4"/><circle cx="12" cy="12" r="2"/>'};
+const icon=n=>'<svg aria-hidden="true" viewBox="0 0 24 24">'+paths[n]+'</svg>';
+const mobile=()=>matchMedia('(max-width:760px)').matches;
+let at=0,tab=0,picks=[],group=frames;
+const tabs=['照片','视频','精选'], movie=$('movie');
+for(const k of ['prev','next','like','back']) $(k).innerHTML=icon(k==='like'?'heart':k==='back'?'prev':k);
+function control(cls,html,fn){const b=document.createElement('button');b.className=cls;b.innerHTML=html;b.onclick=fn;return b}
+function playlist(){return frames.filter(f=>tab===0||(tab===1?f.kind==='video':picks.includes(f.id)))}
+function draw(){
+  group=playlist();const f=group[at]||frames[2];
+  document.querySelector('h2').textContent=tab===2?'桌面精选':tabs[tab];$('count').textContent=group.length+' 项'
+  document.querySelector('nav').replaceChildren(...tabs.map((label,j)=>{
+    const b=control('',icon(['grid','movie','heart'][j])+label,()=>{tab=j;at=0;draw()});
+    b.setAttribute('aria-pressed',j===tab);return b
+  }))
+  const root=$('items');root.replaceChildren()
+  if(tab===2 && group.length) {
+    const pick=group.find(v=>v.id>3)||group[0]
+    root.append(control('widget','<img alt="桌面精选" src="'+pick.image+'"><span>'+pick.date+'</span>',()=>show(group.indexOf(pick))))
+  }
+  for(const label of new Set(group.map(p=>p.date))){
+    const h=document.createElement('h3'); h.textContent=label;const grid=document.createElement('div');grid.className='grid';
+    group.forEach((v,i)=>{
+      if(v.date!==label)return;
+      const tag=v.kind==='photo'?'':'<span class="tag">'+(v.kind==='live'?icon('live')+'动态':icon('play')+'00:06')+'</span>';
+      const heart=picks.includes(v.id)?'<span class="heart">'+icon('heart')+'</span>':'';
+      const b=control('tile','<img src="'+v.image+'" alt="'+v.title+'">'+tag+heart,()=>show(i,true))
+      b.setAttribute('aria-current',i===at);grid.append(b)
+    })
+    root.append(h,grid)
+  }
+  $('tips').textContent=tab===2 ? (group.length?'卡片只轮播你选中的照片，优先回顾往年今日。':'打开照片，点亮爱心。下一张桌面照片由你选择。') :
+  (mobile()?'点开照片，左右滑动浏览。':'按左右方向键切换。')+(tab===1?'拖动进度条试试。':'点亮爱心，把照片放进桌面精选。')
+  movie.pause();movie.hidden=true;movie.removeAttribute('src');movie.load()
+  $('title').textContent=f.title;$('date').textContent=f.date+'  ·  '+f.time
+  $('still').src=f.image;$('still').alt=f.title
+  $('like').hidden=f.kind==='video';$('like').className=picks.includes(f.id)?'on':''
+  $('like').setAttribute('aria-label',picks.includes(f.id)?'移出桌面精选':'加入桌面精选')
+  $('like').setAttribute('aria-pressed',picks.includes(f.id))
+  $('prev').disabled=at<=0;$('next').disabled=at>=group.length-1
+  $('start').hidden=!f.movie
+  $('start').innerHTML=f.kind==='live'?icon('live')+'播放动态':icon('play')+'播放短片'
+  $('start').onclick=()=>{movie.src=f.movie;movie.hidden=false;$('start').hidden=true;movie.play().catch(()=>{})}
+}
+function show(i,play=false){if(!group[i])return;at=i;document.body.classList.add('view');draw();if(play && group[i].kind==='video')$('start').click()}
+function closeStage(){document.body.classList.remove('view');draw()}
+$('like').onclick=()=>{const id=(group[at]||frames[2]).id;picks=picks.includes(id)?picks.filter(v=>v!==id):[id,...picks];at=Math.max(0,Math.min(at,playlist().length-1));if(tab===2&&!picks.length)document.body.classList.remove('view');draw()}
+$('prev').onclick=()=>show(at-1);$('next').onclick=()=>show(at+1);$('back').onclick=closeStage
+$('reset').onclick=()=>{picks=[];tab=at=0;closeStage()}
+movie.onended=()=>{if(group[at]?.kind==='live'||!group.length)draw()}
+document.addEventListener('keydown',e=>{if(!movie.hidden && e.target===movie)return;if(e.key==='ArrowLeft')show(at-1);if(e.key==='ArrowRight')show(at+1);if(e.key==='Escape')closeStage()})
+let touch=0
+$('image').ontouchstart=e=>{touch=e.touches[0].clientX}
+$('image').ontouchend=e=>{const delta=e.changedTouches[0].clientX-touch;if(Math.abs(delta)>55 && movie.hidden)show(at-Math.sign(delta))}
+draw()
+</script>
+</html>

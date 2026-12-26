@@ -1,0 +1,98 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { stripTypeScriptTypes } from 'node:module'
+import { policyTitle, policySections } from '../entry/src/main/ets/core/Privacy.ts'
+
+const root = new URL('../', import.meta.url)
+const read = path => readFileSync(new URL(path, root), 'utf8')
+const login = read('entry/src/main/ets/views/Connect.ets')
+const page = read('entry/src/main/ets/pages/Index.ets')
+const sheet = read('entry/src/main/ets/views/PrivacySheet.ets')
+
+test('public HTML and picker app share the same offline policy, updated together', () => {
+  execFileSync(process.execPath, ['scripts/build-privacy.mjs', '--check'], { cwd: root })
+  const html = read('docs/privacy.html')
+  assert.doesNotMatch(html, /<script|<iframe|<img|https?:\/\/|【|相册版除手选/)
+  const paragraphs = [...html.matchAll(/<(h1|h2|p)>(.*?)<\/\1>/gs)].map(m => m[2])
+  assert.deepEqual(paragraphs, [policyTitle, ...policySections(false).flatMap(s => [s.title, ...s.paragraphs])])
+  assert.match(html, /本版只支持手动选择/)
+})
+
+test('trial notice explains album scanning and revocation without changing the picker policy', () => {
+  const trial = JSON.stringify(policySections(true))
+  assert.match(trial, /读取图片和视频的权限/)
+  assert.match(trial, /撤回图库权限/)
+  assert.doesNotMatch(trial, /本版只支持手动选择/)
+  assert.doesNotMatch(JSON.stringify(policySections(false)), /相册版除手选/)
+  assert.match(JSON.stringify(policySections(true)), /相册版除手选/)
+  assert.match(sheet, /policySections\(albumCapable\(\)\)/)
+})
+
+test('offline backup offers the same album controls as the installed edition', () => {
+  assert.match(page, /this\.supportsAlbums = albumCapable\(\)/)
+  assert.doesNotMatch(page, /demo\s*\|\|\s*albumCapable/)
+})
+
+// Exercise the actual event handlers without ArkUI rendering or live credentials.
+async function handlers(source, names) {
+  const methods = names.map(name => {
+    const start = source.search(new RegExp('^  (?:private )?(?:async )?' + name + '\\(', 'm'))
+    assert.notEqual(start, -1, name)
+    return source.slice(start, source.indexOf('\n  }', start) + 4)
+  }).join('\n')
+  const js = stripTypeScriptTypes('export default class Controller {\n' + methods + '\n}')
+  const { default: Controller } = await import('data:text/javascript;base64,' + Buffer.from(js).toString('base64'))
+  return new Controller()
+}
+
+test('reading, cancel and repeated confirmations never initiate another request, demo skips credentials', async () => {
+  const controller = await handlers(login, ['answerPolicy', 'submit'])
+  const sent = []
+  controller.onSignIn = async (...args) => { sent.push(args) }
+  controller.password = 'example'
+  controller.code = 'sample'
+  controller.policyMode = 'view'
+  controller.answerPolicy(true)
+  controller.policyMode = 'consent'
+  controller.answerPolicy(false)
+  assert.equal(controller.policyMode, '')
+  controller.answerPolicy(true)
+  assert.deepEqual(sent, [])
+  controller.policyMode = 'consent'
+  controller.answerPolicy(true)
+  controller.answerPolicy(true)
+  assert.deepEqual(sent, [['example', 'sample', false]])
+  assert.equal(controller.password + controller.code, '')
+  controller.password = 'unused'
+  await controller.submit(true)
+  assert.deepEqual(sent[1], ['', '', true])
+  assert.equal(login.match(/this\.submit\(false\)/g)?.length, 1)
+  assert.match(login, /打开相册[^]*?\.onClick\(\(\) => \{ this\.policyMode = 'consent' \}\)/)
+  assert.match(login, /浏览离线演示[^]*?\.onClick\(\(\) => this\.submit\(true\)\)/)
+  assert.match(sheet, /取消[^]*?\.onClick\(\(\) => this\.onAnswer\(false\)\)/)
+  assert.match(sheet, /同意并连接[^]*?\.onClick\(\(\) => this\.onAnswer\(true\)\)/)
+})
+
+test('back closes policy first, revocation requires the existing cleanup confirmation', async () => {
+  const controller = await handlers(page, ['onBackPress', 'requestLeave'])
+  controller.settings = true
+  controller.policyMode = 'view'
+  assert.equal(controller.onBackPress(), true)
+  assert.equal(controller.policyMode, '')
+  assert.equal(controller.settings, true)
+  controller.policyMode = 'consent'
+  assert.equal(controller.onBackPress(), true)
+  assert.equal(controller.policyMode, '')
+  controller.library = { demo: false }
+  let cleared = 0
+  controller.leave = () => { cleared++ }
+  controller.ask = async step => { assert.equal(step, 'logout'); return 'cancel' }
+  await controller.requestLeave()
+  assert.equal(cleared, 0)
+  controller.ask = async () => 'clear'
+  await controller.requestLeave()
+  assert.equal(cleared, 1)
+  assert.match(page, /退出登录并清除本机记录[^]*?\.onClick\(\(\) => this\.requestLeave\(\)\)/)
+})

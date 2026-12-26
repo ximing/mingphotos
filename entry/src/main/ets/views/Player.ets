@@ -1,0 +1,228 @@
+import { media } from '@kit.MediaKit'
+import { fileIo as fs } from '@kit.CoreFileKit'
+import { Frame, duration } from '../core/Library'
+import { Library } from '../core/Media'
+import { VideoSource } from '../core/VideoSource'
+
+@Component
+export struct Player {
+  library?: Library
+  item: Frame = new Frame()
+  embedded: boolean = false
+  onEnd: () => void = () => {}
+  onExit: () => void = () => {}
+  @State private state: string = 'loading'
+  @State private message: string = ''
+  @State private playhead: number = 0
+  @State private length: number = 0
+  @State private marks: number[] = []
+  private control: XComponentController = new XComponentController()
+  private player?: media.AVPlayer
+  private src?: VideoSource
+  private file?: fs.File
+  private generation: number = 0
+  private alternative: boolean = false
+  private sliding: boolean = false
+  private timer: number = -1
+  @StorageProp('foreground') @Watch('pauseHidden') foreground: boolean = true
+
+  aboutToAppear(): void {
+    if (this.item.video()) this.marks = this.library?.moments(this.item) ?? []
+  }
+
+  private mark(second: number, remove: boolean): void {
+    try {
+      this.marks = this.library?.mark(this.item, second, remove) ?? []
+      this.getUIContext().getPromptAction().showToast({message: remove ? '已移除标记' : '已标记 ' + duration(second), duration: 1400})
+    } catch (e) {
+      this.getUIContext().getPromptAction().showToast({message: (e as Error).message})
+    }
+  }
+
+  private jump(second: number): void {
+    const p = this.player
+    if (!p) return
+    try {
+      p.seek(Math.max(0, (second - 3) * 1000), media.SeekMode.SEEK_CLOSEST)
+      if (p.state !== 'playing') p.play().catch(() => {})
+    } catch (_) {}
+  }
+
+  pauseHidden(): void {
+    if (!this.foreground && this.player?.state === 'playing') this.player.pause().catch(() => {})
+  }
+
+  aboutToDisappear(): void { this.release() }
+
+  private release(): void {
+    ++this.generation
+    clearTimeout(this.timer)
+    this.src?.stop()
+    this.src = undefined
+    const player = this.player
+    const file = this.file
+    this.player = undefined
+    this.file = undefined
+    if (player) {
+      player.release().catch(() => {}).finally(() => {
+        if (file) { try { fs.closeSync(file) } catch (_) {} }
+      })
+    }
+  }
+
+  private fail(id: number, msg: string): void {
+    if (id !== this.generation) return
+    this.release()
+    if (this.item.video() && !this.alternative && !this.item.sample) {
+      this.alternative = true
+      this.start()
+      return
+    }
+    this.message = msg
+    this.state = 'error'
+  }
+
+  private async start(): Promise<void> {
+    if (!this.library) return
+    this.release()
+    this.message = ''
+    this.state = 'loading'
+    this.playhead = 0
+    this.length = 0
+    const id = this.generation
+    const failure = '播放失败，请检查视频格式、分段读取和网络'
+    this.timer = setTimeout(() => this.fail(id, '视频载入超时，请检查网络'), 25000)
+    try {
+      const p = await media.createAVPlayer()
+      if (id !== this.generation) {
+        await p.release()
+        return
+      }
+      this.player = p
+      p.on('error', () => this.fail(id, failure))
+      p.on('timeUpdate', (ms: number) => {
+        if (this.generation === id && !this.sliding) this.playhead = Math.max(0, ms)
+      })
+      p.on('durationUpdate', (ms: number) => {
+        if (this.generation === id) this.length = Math.max(0, ms)
+      })
+      p.on('stateChange', (state: string) => {
+        if (this.generation !== id) return
+        try {
+          if (state === 'initialized') {
+            p.surfaceId = this.control.getXComponentSurfaceId()
+            p.prepare().catch(() => this.fail(id, failure))
+          } else if (state === 'prepared') {
+            // FIT stretches 4:3 clips on a wide surface. Apply this on every prepare,
+            // including retries, alternate streams and moving-photo playback.
+            p.videoScaleType = media.VideoScaleType.VIDEO_SCALE_TYPE_SCALED_ASPECT
+            this.length = Math.max(0, p.duration)
+            clearTimeout(this.timer)
+            if (this.foreground) p.play().catch(() => this.fail(id, failure))
+            else this.state = 'paused'
+          } else if (state === 'playing' || state === 'paused') {
+            this.state = state
+          } else if (state === 'completed') {
+            this.state = state
+            this.onEnd()
+          }
+        } catch (_) { this.fail(id, failure) }
+      })
+      if (this.item.sample || this.embedded) {
+        const path = await this.library.obtain(this.item, this.embedded ? 'embedded' : 'movie')
+        if (this.generation !== id) return
+        this.file = fs.openSync(path, fs.OpenMode.READ_ONLY)
+        p.fdSrc = { fd: this.file.fd }
+      } else {
+        const api = this.library.api
+        const wire = this.library.wire
+        if (!api || !wire) throw new Error('没有可用的会话')
+        const url = api.video(this.item, this.alternative)
+        const m = media.createMediaSourceWithUrl(url, wire.lan ? {} : api.headers())
+        if (wire.lan) {
+          this.src = new VideoSource(wire, api, url)
+          m.setMediaResourceLoaderDelegate(this.src)
+        }
+        await p.setMediaSource(m)
+      }
+    } catch (_) {
+      this.fail(id, this.embedded ? '没有找到可播放的内嵌动态片段' : failure)
+    }
+  }
+
+  private switchState(): void {
+    const p = this.player
+    if (!p) return
+    const id = this.generation
+    if (p.state === 'playing') p.pause().catch(() => {})
+    else p.play().catch(() => this.fail(id, '播放失败，请重试'))
+  }
+
+  build() {
+    Stack({ alignContent: Alignment.Bottom }) {
+      XComponent({ id: 'player' + this.item.key(), type: XComponentType.SURFACE, controller: this.control })
+        .onLoad(() => { this.start() })
+        .onDestroy(() => this.release())
+        .width('100%').height('100%').backgroundColor(Color.Black)
+      if (this.state === 'loading') {
+        Column({ space: 14 }) {
+          LoadingProgress().color(Color.White).width(34).height(34)
+          Text(this.embedded ? '正在检查原图中的短片' : '正在载入…').fontSize(13).fontColor('#D4DBDB')
+        }.width('100%').height('100%').justifyContent(FlexAlign.Center)
+      } else if (this.message) {
+        Column({ space: 18 }) {
+          Text(this.message).fontSize(14).fontColor('#D4DBDB').textAlign(TextAlign.Center)
+          Row({ space: 16 }) {
+            Button('返回封面').backgroundColor('#303839').onClick(() => this.onExit())
+            Button('重试').backgroundColor('#236964').onClick(() => {
+              this.alternative = false
+              this.start()
+            })
+          }
+        }.width('100%').height('100%').padding(28).justifyContent(FlexAlign.Center)
+      } else {
+        Column() {
+        if (this.item.video()) {
+          Scroll() {
+            Row({space: 9}) {
+              Button('记住这一刻').fontSize(13).height(33).fontColor('#D7FFF1').backgroundColor('#BB235B4B')
+                .onClick(() => this.mark(Math.floor(Math.min(this.playhead, Math.max(0, this.length - 1)) / 1000), false))
+              ForEach(this.marks, (s: number) => {
+                Row({space: 5}) {
+                  Button('▶ ' + duration(s)).fontSize(12).height(32).fontColor('#FBEFD4').backgroundColor(Color.Transparent)
+                    .onClick(() => this.jump(s)).accessibilityText('从标记前 3 秒开始回放 ' + duration(s))
+                  Button({type: ButtonType.Circle}) { Image($r('app.media.ic_close')).width(13) }
+                    .width(30).height(30).backgroundColor(Color.Transparent).margin({right: 2})
+                    .accessibilityText('移除标记 ' + duration(s)).onClick(() => this.mark(s, true))
+                }.backgroundColor('#B71D2B2D').borderRadius(18)
+              }, (s: number) => String(s))
+            }.padding({left: 14, right: 14})
+          }.scrollable(ScrollDirection.Horizontal).align(Alignment.Start).width('100%').height(41).scrollBar(BarState.Off)
+        }
+        Row({ space: 6 }) {
+          Button({ type: ButtonType.Circle }) {
+            Image(this.state === 'playing' ? $r('app.media.ic_pause') : $r('app.media.ic_play')).width(21)
+          }.width(42).height(42).backgroundColor(Color.Transparent)
+          .accessibilityText(this.state === 'playing' ? '暂停' : '播放').onClick(() => this.switchState())
+          Text(duration(this.playhead / 1000)).fontSize(12).fontColor('#FFFFFF')
+          Slider({ value: this.playhead, min: 0, max: Math.max(1, this.length), step: 100 })
+            .layoutWeight(1).selectedColor('#FFAB85').trackColor('#70FFFFFF')
+            .blockSize({ width: 13, height: 13 })
+            .onChange((v: number, mode: SliderChangeMode) => {
+              this.sliding = mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving
+              this.playhead = v
+              if (!this.sliding && this.length > 0) {
+                try { this.player?.seek(v, media.SeekMode.SEEK_CLOSEST) } catch (_) {}
+              }
+            })
+          Text(duration(this.length / 1000)).fontSize(12).fontColor('#FFFFFF')
+          Button({ type: ButtonType.Circle }) {
+            Image($r('app.media.ic_close')).width(17)
+          }.width(38).height(38).backgroundColor(Color.Transparent).accessibilityText('返回封面')
+          .onClick(() => this.onExit())
+        }.width('100%').height(62).padding({ left: 10, right: 10 }).backgroundColor('#B0101516')
+        }.width('100%')
+      }
+    }.width('100%').height('100%')
+  }
+}

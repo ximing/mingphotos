@@ -1,0 +1,32 @@
+import { execFileSync } from 'node:child_process'
+import { readFileSync } from 'node:fs'
+import assert from 'node:assert/strict'
+import { checkOriginals } from './check-originals.mjs'
+checkOriginals()
+const file=process.argv.slice(2).find(s=>!s.startsWith('--')) ?? 'entry/build/default/outputs/default/entry-default-unsigned.hap'
+const entry=name=>execFileSync('unzip',['-p',file,name],{maxBuffer:6*1024*1024})
+const descriptor=JSON.parse(entry('module.json'))
+assert.equal(descriptor.app.bundleName,'plus.aimo.mingphotos')
+assert.deepEqual([...descriptor.module.deviceTypes].sort(), ['phone','tablet'])
+assert.equal(descriptor.app.minAPIVersion, 60000020)
+const permissions=['ohos.permission.GET_NETWORK_INFO','ohos.permission.INTERNET']
+if(process.argv.includes('--album'))permissions.push('ohos.permission.READ_IMAGEVIDEO')
+assert.deepEqual(descriptor.module.requestPermissions.map(p=>p.name).sort(),permissions)
+assert.equal(descriptor.app.versionName,'0.3.0')
+assert.equal(descriptor.app.versionCode,10008)
+assert.equal(descriptor.module.abilities.find(a=>a.name==='EntryAbility').orientation, 'auto_rotation_restricted')
+assert.equal(descriptor.module.extensionAbilities[0].type,'form')
+for(const abc of ['ets/modules.abc','ets/widgets.abc'])assert(entry(abc).length>500)
+const forms=JSON.parse(entry('resources/base/profile/form_config.json')).forms
+assert.deepEqual(forms.map(x=>x.name),['MemoryCard','HistoryCard'])
+assert.equal(forms[1].isDefault,false)
+assert.equal(forms[1].scheduledUpdateTime,'08:30')
+assert.deepEqual(forms[1].supportDimensions,['2*2','2*4'])
+const form=forms[0]
+assert.deepEqual(form.supportDimensions,['2*2','2*4'])
+assert.equal(form.scheduledUpdateTime,'08:30')
+for (const name of ['sun.mp4','tide.mp4',...Array.from({length:6},(_,i)=>'scene'+(1+i)+'.jpg')]) {
+  const path='resources/rawfile/'+name
+  assert.deepEqual(entry(path),readFileSync('entry/src/main/'+path))
+}
+console.log('Verified '+descriptor.app.bundleName+' '+descriptor.app.versionName+' including widget, 8 demo assets and scoped backup permissions')

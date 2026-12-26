@@ -1,0 +1,555 @@
+import type { AssetAlbum, AssetFile, AssetRef } from './Asset'
+
+// Only hand-picked metadata is kept for the last confirmed batch. Never store
+// source URIs, staging paths or arbitrary error messages here.
+export class BackupRow {
+  key: string = ''
+  name: string = ''
+  bytes: number = 0
+  moving: boolean = false
+  status: string = 'pending'
+  targets: string[] = []
+}
+
+function pending(row: BackupRow): boolean {
+  return row.status === 'pending' || row.status === 'failed'
+}
+
+function describeRow(item: AssetRef): BackupRow {
+  const row = new BackupRow()
+  row.key = item.key
+  row.name = item.name
+  row.moving = item.isMoving
+  row.bytes = item.size ?? 0
+  return row
+}
+
+function safeBatch(rows: BackupRow[]): BackupRow[] {
+  if (!Array.isArray(rows) || rows.length > 50) return []
+  const result: BackupRow[] = []
+  const seen = new Set<string>()
+  for (const r of rows) {
+    if (!r || typeof r.key !== 'string' || !/^[0-9a-zA-Z_.-]{1,128}$/.test(r.key) || seen.has(r.key) ||
+      typeof r.name !== 'string' || !r.name || /[\/\\\x00-\x1f]/.test(r.name) ||
+      typeof r.moving !== 'boolean' || !Number.isSafeInteger(r.bytes) || r.bytes < 0 ||
+      !['pending','failed','saved','skipped'].includes(r.status) || !Array.isArray(r.targets) ||
+      r.targets.length > (r.moving ? 2 : 1) || r.targets.some((p: string) =>
+        typeof p !== 'string' || !p.startsWith('/home/Photos/MobileBackup/映日/') || p.includes('/../'))) return []
+    seen.add(r.key)
+    const row = new BackupRow()
+    row.key = r.key
+    row.name = r.name
+    row.bytes = r.bytes
+    row.moving = r.moving
+    row.status = r.status
+    row.targets = r.targets.slice()
+    result.push(row)
+  }
+  return result
+}
+
+// Only a completed album pass advances the checkpoint. Temporary picker URIs
+// remain in memory and never enter the saved configuration.
+export class BackupConfig {
+  owner: string = ''
+  album: string = ''
+  label: string = ''
+  automatic: boolean = false
+  videos: boolean = false
+  wifi: boolean = true
+  checkpoint: string = ''
+  revisions: string[] = []
+  last: number = 0
+  manual: BackupRow[] = []
+}
+
+export class TransferView {
+  phase: string = 'idle'
+  message: string = ''
+  current: string = ''
+  status: string = ''
+  albums: AssetAlbum[] = []
+  albumName: string = ''
+  automatic: boolean = false
+  videos: boolean = false
+  wifi: boolean = true
+  saved: number = 0
+  skipped: number = 0
+  failed: number = 0
+  total: number = 0
+  percent: number = 0
+  last: number = 0
+  recent: string[] = []
+  rows: BackupRow[] = []
+  prior: boolean = false
+  remaining: number = 0
+  manual: boolean = false
+  selectedBytes: number = 0
+  unknownSize: boolean = false
+}
+
+export interface BackupPort {
+  pick(moving: boolean): Promise<AssetRef[]>
+  albums(): Promise<AssetAlbum[]>
+  scan(uri: string, offset: number, limit: number): Promise<AssetRef[]>
+  prepare(item: AssetRef): Promise<AssetFile[]>
+  release(files: AssetFile[]): void
+  send(file: AssetFile, stamp: number, group: string, progress: (sent: number) => void,
+    verified?: (path: string) => void): Promise<boolean>
+  wireless(): boolean
+  store(config: BackupConfig): void
+  close(): void
+}
+
+export function forOwner(value: BackupConfig, owner: string): BackupConfig {
+  const cfg = new BackupConfig()
+  cfg.owner = owner
+  if (!owner || owner !== value.owner) return cfg
+  cfg.manual = safeBatch(value.manual)
+  cfg.wifi = value.wifi !== false
+  cfg.videos = value.videos === true
+  if (typeof value.album === 'string' && value.album && typeof value.label === 'string' && value.label) {
+    cfg.album = value.album
+    cfg.label = value.label
+    cfg.automatic = value.automatic === true
+    // Legacy newest/marked checkpoints cannot prove coverage below the old head.
+    // Without a full revision index, verify the album once on the next pass.
+    if (Array.isArray(value.revisions) && value.revisions.length > 0 && value.checkpoint === value.revisions[0] &&
+      value.revisions.every((key: string) => typeof key === 'string' && key.length > 0)) {
+      cfg.revisions = value.revisions.slice()
+      cfg.checkpoint = value.checkpoint
+    }
+  }
+  cfg.last = Number.isFinite(value.last) ? value.last : 0
+  return cfg
+}
+
+export class BackupQueue {
+  private port: BackupPort
+  private cfg: BackupConfig
+  private report: (view: TransferView) => void
+  private view: TransferView = new TransferView()
+  private alive: boolean = true
+  private visible: boolean = true
+  private confirmed: boolean = false
+  private pausing: boolean = false
+  private blocked: boolean = false
+  private scanning: boolean = false
+  private page: AssetRef[] = []
+  private seen: Set<string> = new Set()
+  private verified: Set<string> = new Set()
+  private snapshot?: Set<string>
+  private changes: number = 0
+  private complete: boolean = true
+
+  private readonly limit: number = 60
+
+  constructor(port: BackupPort, config: BackupConfig, report: (view: TransferView) => void) {
+    this.port = port
+    this.cfg = config
+    this.report = report
+    this.show()
+  }
+
+  private show(): void {
+    if (!this.alive) return
+    const s = this.view
+    const snap = new TransferView()
+    snap.phase = s.phase
+    snap.message = s.message
+    snap.current = s.current
+    snap.status = s.status
+    snap.albums = s.albums.slice()
+    snap.albumName = this.cfg.label
+    snap.automatic = this.cfg.automatic
+    snap.wifi = this.cfg.wifi
+    snap.videos = this.cfg.videos
+    snap.total = s.total
+    snap.saved = s.saved
+    snap.skipped = s.skipped
+    snap.failed = s.failed
+    snap.percent = s.percent
+    snap.last = this.cfg.last
+    snap.recent = s.recent.slice()
+    snap.manual = !this.scanning && s.rows.length > 0
+    snap.prior = !snap.manual && this.free() && this.cfg.manual.length > 0
+    snap.rows = snap.prior ? this.cfg.manual.slice() : s.rows.slice()
+    snap.remaining = snap.rows.filter(pending).length
+    snap.selectedBytes = s.selectedBytes
+    snap.unknownSize = s.unknownSize
+    this.report(snap)
+  }
+
+  private persist(): boolean {
+    try {
+      this.port.store(this.cfg)
+      return true
+    } catch (_) {
+      this.view.message = '本机未能保存进度，请检查存储空间。下次会重新核对。'
+      this.show()
+      return false
+    }
+  }
+
+  private free(): boolean {
+    return this.alive && ['idle', 'done', 'cancelled'].includes(this.view.phase)
+  }
+
+  // Automatic checks never open a permission dialog.
+  check(): void {
+    if (this.free() && this.visible && this.cfg.automatic && this.cfg.album &&
+      (!this.cfg.wifi || this.port.wireless())) this.startAlbum()
+    else if (this.alive && this.blocked && this.visible && this.view.phase === 'paused' &&
+      (!this.cfg.wifi || this.port.wireless())) this.run()
+    else if (this.free() && this.cfg.automatic && this.cfg.wifi && !this.port.wireless()) {
+      this.view.message = '等待 Wi-Fi，连接后回到映日即可继续'
+      this.show()
+    }
+  }
+
+  foreground(value: boolean): void {
+    this.visible = value
+    if (value) this.check()
+  }
+
+  close(): void {
+    this.alive = false
+    this.page = []
+    this.port.close()
+  }
+
+  setWifi(value: boolean): void {
+    if (!this.free() && this.view.phase !== 'paused') return
+    this.cfg.wifi = value
+    this.view.message = ''
+    this.persist()
+    this.show()
+  }
+
+  disable(): void {
+    if (!this.alive || !this.cfg.automatic) return
+    this.cfg.automatic = false
+    if (this.scanning) {
+      this.blocked = false
+      this.pause()
+    }
+    this.view.message = '已关闭自动备份，现有原片会保留'
+    this.persist()
+    this.show()
+  }
+
+  private reset(): void {
+    this.view = new TransferView()
+    this.confirmed = false
+    this.page = []
+    this.seen.clear()
+    this.scanning = false
+    this.pausing = false
+    this.blocked = false
+    this.verified.clear()
+    this.snapshot = undefined
+    this.changes = 0
+    this.complete = true
+  }
+
+  async pick(moving: boolean = false, recover: boolean = false): Promise<void> {
+    if (!this.free()) return
+    this.reset()
+    this.view.phase = 'picking'
+    this.show()
+    try {
+      const refs = await this.port.pick(moving)
+      if (!this.alive) return
+      if (refs.some((item: AssetRef) => !item.key)) throw new Error('无法核对文件，请重新选择')
+      this.page = refs.filter((item: AssetRef) => {
+        if (!item.key || this.seen.has(item.key)) return false
+        this.seen.add(item.key)
+        return true
+      })
+      if (!this.page.length) {
+        this.view.phase = 'idle'
+      } else {
+        const rows = this.page.map(describeRow)
+        const checked = safeBatch(rows)
+        if (checked.length !== rows.length) throw new Error('无法核对所选文件，请检查名称和数量')
+        if (recover) {
+          const waiting = this.cfg.manual.filter(pending)
+          if (waiting.length !== rows.length || !rows.every((r: BackupRow) =>
+            waiting.some((w: BackupRow) => w.key === r.key && w.name === r.name &&
+              w.moving === r.moving && w.bytes === r.bytes))) {
+            throw new Error('与上次未完成清单不一致，未上传。请按明细重选，或另建一批备份。')
+          }
+        }
+        this.view.rows = checked
+        this.view.total = checked.length
+        this.view.phase = 'ready'
+        for (const row of checked) {
+          this.view.selectedBytes += row.bytes
+          if (!row.bytes || row.moving) this.view.unknownSize = true
+        }
+        this.view.status = '含 ' + checked.filter((r: BackupRow) => r.moving).length + ' 张动态照片'
+      }
+    } catch (e) {
+      this.view.phase = 'idle'
+      this.page = []
+      this.view.message = (e as Error).message || '选择失败，请重试'
+    }
+    this.show()
+  }
+
+  async chooseAlbum(): Promise<void> {
+    if (!this.free()) return
+    this.reset()
+    this.view.phase = 'picking'
+    this.show()
+    try {
+      const options = await this.port.albums()
+      if (!this.alive) return
+      this.view.albums = options.filter((a: AssetAlbum) => !!a.uri && !!a.name)
+      this.view.phase = this.view.albums.length ? 'albums' : 'idle'
+      if (!this.view.albums.length) this.view.message = '未找到可备份的相册，可改用手动选择'
+    } catch (e) {
+      this.view.phase = 'idle'
+      this.view.message = (e as Error).message || '无法读取相册，可改用手动选择'
+    }
+    this.show()
+  }
+
+  enable(index: number, videos: boolean): void {
+    if (!this.alive || this.view.phase !== 'albums') return
+    const opt = this.view.albums[index]
+    if (!opt || !opt.uri) return
+    if (this.cfg.album !== opt.uri || this.cfg.videos !== videos) this.clearCursor()
+    this.cfg.album = opt.uri
+    this.cfg.label = opt.name
+    this.cfg.videos = videos
+    this.cfg.automatic = true
+    this.view.phase = 'idle'
+    if (this.persist()) this.startAlbum()
+    else { this.cfg.automatic = false; this.show() }
+  }
+
+  private clearCursor(): void {
+    this.cfg.checkpoint = ''
+    this.cfg.revisions = []
+  }
+
+  startAlbum(recheck: boolean = false): void {
+    if (!this.free() || !this.cfg.album || !this.cfg.automatic) return
+    this.reset()
+    if (!recheck) this.verified = new Set<string>(this.cfg.revisions)
+    this.scanning = true
+    this.complete = false
+    this.view.phase = 'ready'
+    this.run()
+  }
+
+  pause(): void {
+    if (this.view.phase !== 'running') return
+    this.pausing = true
+    this.blocked = false
+    this.view.message = '正在暂停，已经开始的文件会先完成校验'
+    this.show()
+  }
+
+  cancel(): void {
+    if (!this.alive || ['running','picking'].includes(this.view.phase)) return
+    if (this.scanning && this.cfg.automatic && this.view.phase !== 'done') {
+      this.cfg.automatic = false
+      this.persist()
+    }
+    if (this.confirmed && !this.scanning) {
+      this.cfg.manual = this.cfg.manual.filter((row: BackupRow) => !pending(row))
+      this.persist()
+    }
+    this.reset()
+    this.view.phase = 'cancelled'
+    this.view.message = '已取消当前任务。已写入的文件会保留。'
+    this.show()
+  }
+
+  private wait(): boolean {
+    if (!this.alive) return true
+    if (this.pausing || !this.visible || (this.cfg.wifi && !this.port.wireless())) {
+      this.blocked = !this.pausing
+      this.view.phase = 'paused'
+      this.view.message = this.pausing ? '备份已暂停' :
+        !this.visible ? '已切到后台，回到映日继续' : '等待 Wi-Fi'
+      this.show()
+      return true
+    }
+    return false
+  }
+
+  private albumChanged(): void {
+    this.changes++
+    if (this.changes >= 3) {
+      this.snapshot = undefined
+      this.changes = 0
+      throw new Error('相册持续变化或重复返回同一页，进度未更新，请稍后重试')
+    }
+  }
+
+  // Never carry an offset across exports. Read only metadata, compare membership
+  // independent of tie ordering, then verify once more after the last transfer.
+  private async scanAlbum(): Promise<void> {
+    this.view.current = ''
+    this.view.status = this.snapshot ? '正在核对相册' : '正在检查新增内容'
+    this.show()
+    const keys = new Set<string>()
+    const uris = new Set<string>()
+    const pending: AssetRef[] = []
+    while (true) {
+      if (this.wait()) return
+      const batch = await this.port.scan(this.cfg.album, keys.size, this.limit)
+      if (!this.alive) return
+      if (batch.length > this.limit) throw new Error('图库暂不支持分页，请手动选择')
+      for (const item of batch) {
+        if (!item.key) throw new Error('读取相册失败，请重新授权')
+        if (keys.has(item.key) || (item.uri && uris.has(item.uri))) {
+          this.snapshot = undefined
+          this.albumChanged()
+          return
+        }
+        keys.add(item.key)
+        uris.add(item.uri)
+        if (!this.verified.has(item.key) && (this.cfg.videos || !item.video || item.isMoving)) pending.push(item)
+      }
+      if (batch.length < this.limit) break
+    }
+    if (this.wait()) return
+    const previous = this.snapshot
+    this.snapshot = keys
+    if (!previous) return
+    if (previous.size !== keys.size || Array.from(keys).some((key: string) => !previous.has(key))) {
+      this.albumChanged()
+      return
+    }
+    this.page = pending
+    this.view.total += pending.length
+    this.complete = pending.length === 0
+  }
+
+  private async transfer(item: AssetRef): Promise<boolean> {
+    this.view.current = item.name
+    this.view.status = item.isMoving ? '正在读取动态照片' : '正在读取原件'
+    this.view.percent = 0
+    this.show()
+    const row = this.scanning ? undefined : this.view.rows.find((r: BackupRow) => r.key === item.key)
+    if (row) row.status = 'pending'
+    const files = await this.port.prepare(item)
+    try {
+      if (!this.alive) return false
+      if (files.length < 1 || (item.isMoving && files.length < 2)) throw new Error('动态照片缺少配套文件，未写入')
+      const pair = files.length === 2 ? files[0].hash + files[1].hash : ''
+      let skipped = true
+      for (let i = 0; i < files.length; i++) {
+        if (this.wait()) return false
+        const file = files[i]
+        this.view.status = (pair ? '动态照片 ' + (i + 1) + '/2  ·  ' : '') + '上传与校验'
+        this.view.percent = Math.floor(i * 100 / files.length)
+        this.show()
+        const existing = await this.port.send(file, item.stamp, pair, (bytes: number) => {
+          if (!this.alive || this.view.phase !== 'running' || file.size < 1) return
+          const progress = Math.min(99, Math.floor(100 * (i + Math.min(bytes / file.size, 1)) / files.length))
+          if (progress > this.view.percent) { this.view.percent = progress; this.show() }
+        }, (target: string) => {
+          if (this.alive && row) row.targets[i] = target
+        })
+        if (!this.alive) return false
+        skipped = skipped && existing
+      }
+      if (row) row.status = skipped ? 'skipped' : 'saved'
+      if (skipped) this.view.skipped++
+      else this.view.saved++
+      this.view.recent = [(skipped ? '已存在  ·  ' : '已校验  ·  ') + item.name].concat(this.view.recent).slice(0, 5)
+      this.view.percent = 100
+      return true
+    } finally { this.port.release(files) }
+  }
+
+  async run(onlyFailedItem: boolean = false): Promise<void> {
+    if (!this.alive || !['ready', 'paused', 'failed'].includes(this.view.phase)) return
+    const single = onlyFailedItem && !this.scanning && this.view.phase === 'failed'
+    if (!this.scanning && !this.confirmed) {
+      // A crash after DSM committed a file is safe: its pending item is
+      // re-selected by the user and checked against the remote on retry.
+      const previous = this.cfg.manual
+      this.cfg.manual = this.view.rows
+      if (!this.persist()) {
+        this.cfg.manual = previous
+        this.view.message = '无法保存本批清单，尚未上传。请检查本机存储后重新确认。'
+        this.show()
+        return
+      }
+      this.confirmed = true
+    } else if (!this.scanning && !this.persist()) {
+      this.view.message = '进度未保存，仍在暂停。请检查本机存储后继续。'
+      this.show()
+      return
+    }
+    if (this.scanning && this.view.phase !== 'ready') {
+      // A queued revision may have disappeared or changed while the job was stopped.
+      this.view.total -= this.page.length
+      this.page = []
+      this.snapshot = undefined
+      if (this.view.phase === 'failed') this.changes = 0
+    }
+    this.view.phase = 'running'
+    this.view.message = ''
+    this.view.failed = 0
+    this.pausing = false
+    this.blocked = false
+
+    this.show()
+    try {
+      while (this.alive && (!this.complete || this.page.length)) {
+        if (this.wait()) return
+        if (!this.page.length) {
+          await this.scanAlbum()
+          if (this.view.phase !== 'running') return
+          continue
+        }
+        if (!await this.transfer(this.page[0])) return
+        if (this.scanning) this.verified.add(this.page[0].key)
+        this.page.shift()
+        if (!this.scanning && this.page.length && !this.persist()) {
+          this.view.phase = 'paused'
+          this.view.message = '进度未保存，已暂停。请检查本机存储后继续。'
+          this.show()
+          return
+        }
+        if (single && this.page.length) {
+          this.view.phase = 'paused'
+          this.view.message = '本项已核对，剩余 ' + this.page.length + ' 项等待继续'
+          this.show()
+          return
+        }
+        this.show()
+      }
+      if (!this.alive) return
+      if (this.scanning && this.snapshot) {
+        this.cfg.revisions = Array.from(this.snapshot)
+        this.cfg.checkpoint = this.cfg.revisions[0] ?? ''
+      }
+      this.cfg.last = Date.now()
+      this.view.phase = 'done'
+      this.view.current = ''
+      this.view.status = ''
+      this.view.message = this.view.total ? '本次备份完成' : '没有新增内容'
+      if (!this.persist()) this.view.message = '已完成核对，本机未能保存结果。下次备份将重新核对。'
+    } catch (e) {
+      if (!this.alive) return
+      if (!this.scanning && this.page.length) {
+        const key = this.page[0].key
+        const row = this.view.rows.find((r: BackupRow) => r.key === key)
+        if (row) row.status = 'failed'
+        this.persist()
+      }
+      this.view.failed = 1
+      this.view.phase = 'failed'
+      this.view.message = (e as Error).message || '备份未完成，稍后重试'
+    }
+    this.show()
+  }
+}

@@ -1,0 +1,391 @@
+// Shared by ArkUI and the Node contract tests. Times are the wall clock fields
+// exposed by Photos, stored on its UTC-shaped timeline (not the phone offset).
+export interface PhotoRow {
+  id: number
+  filename: string
+  time: number
+  type: string
+  folder_id?: number
+  filesize?: number
+  additional?: PhotoDetails
+}
+interface PhotoDetails {
+  thumbnail?: Thumbnail
+  resolution?: Resolution
+  video_meta?: VideoInfo
+}
+interface Thumbnail {
+  unit_id?: number
+  cache_key?: string
+  sm?: string
+  m?: string
+  xl?: string
+}
+interface Resolution { width: number; height: number }
+interface VideoInfo { duration?: number; duration_ms?: number }
+
+export class Frame {
+  id: number = 0
+  name: string = ''
+  stamp: number = 0
+  kind: string = 'photo'
+  team: boolean = false
+  folder: number = 0
+  size: number = 0
+  width: number = 0
+  height: number = 0
+  seconds: number = 0
+  unitId: number = 0
+  cache: string = ''
+  sample: number = 0
+  key(): string { return (this.sample ? 'd' : this.team ? 's' : 'p') + this.id }
+  video(): boolean { return this.kind === 'video' }
+}
+
+export function frameFrom(row: PhotoRow, team: boolean): Frame {
+  const f = new Frame()
+  f.id = row.id
+  f.name = row.filename || ('照片 ' + row.id)
+  f.stamp = Number(row.time) || 0
+  f.team = team
+  f.folder = row.folder_id ?? 0
+  f.size = row.filesize ?? 0
+  f.kind = row.type === 'live' ? 'live' : (row.type === 'video' ||
+    /\.(mov|mp4|m4v|mkv|avi|m2ts|webm|3gp)$/i.test(f.name)) ? 'video' : 'photo'
+  const a = row.additional
+  f.height = a?.resolution?.height ?? 0
+  f.width = a?.resolution?.width ?? 0
+  f.cache = a?.thumbnail?.cache_key ?? ''
+  f.unitId = Number(a?.thumbnail?.unit_id) || f.id
+  const meta = a?.video_meta
+  // Both Browse.Item v2 and v7 return video_meta.duration in milliseconds.
+  const milliseconds = Number(meta?.duration_ms ?? meta?.duration)
+  f.seconds = Number.isFinite(milliseconds) && milliseconds > 0 ? milliseconds / 1000 : 0
+  return f
+}
+
+export function two(n: number): string { return n < 10 ? '0' + n : String(n) }
+
+export function day(stamp: number): string {
+  if (stamp <= 0) return '日期未知'
+  const date = new Date(stamp * 1000)
+  return date.getUTCFullYear() + '年' + (date.getUTCMonth() + 1) + '月' + date.getUTCDate() + '日'
+}
+
+export function clock(stamp: number): string {
+  if (!stamp) return ''
+  const date = new Date(stamp * 1000)
+  return two(date.getUTCHours()) + ':' + two(date.getUTCMinutes())
+}
+
+export function duration(s: number): string {
+  const time = Math.floor(Math.max(0, s))
+  const hour = Math.floor(time / 3600)
+  return (hour ? hour + ':' : '') + two(Math.floor(time / 60) % 60) + ':' + two(time % 60)
+}
+
+export function merge(old: Frame[], added: Frame[]): Frame[] {
+  const seen = new Set<string>()
+  return old.concat(added).filter((f: Frame) => {
+    if (seen.has(f.key())) return false
+    seen.add(f.key())
+    return true
+  }).sort((a: Frame, b: Frame) => b.stamp - a.stamp || b.id - a.id)
+}
+
+// Width in vp follows the current window, including tablet split screen.
+export function galleryColumns(width: number): number {
+  if (!Number.isFinite(width) || width < 600) return 3
+  return Math.min(8, Math.floor(width / 150))
+}
+
+export class Strip {
+  label: string = ''
+  cells: Frame[] = []
+  first: number = 0
+  paddingSlots: number[] = []
+  key(): string { return this.label + this.cells.map((f: Frame) => f.key() + f.cache).join('-') }
+}
+
+export function strips(frames: Frame[], columns: number = 3): Strip[] {
+  const rows: Strip[] = []
+  let date = ''
+  frames.forEach((frame: Frame, index: number) => {
+    const label = day(frame.stamp)
+    if (label !== date || rows[rows.length - 1].cells.length >= columns) {
+      const row = new Strip()
+      row.first = index
+      row.label = label !== date ? label : ''
+      date = label
+      rows.push(row)
+    }
+    rows[rows.length - 1].cells.push(frame)
+  })
+  for (const row of rows) {
+    for (let i = row.cells.length; i < columns; i++) row.paddingSlots.push(i)
+  }
+  return rows
+}
+
+// Never merge or hide a file based on its name. A user must tap to preview
+// a unique candidate in the same space, directory, and capture interval.
+export function companion(photo: Frame, frames: Frame[]): Frame | undefined {
+  if (photo.kind !== 'photo' || !photo.folder || !photo.stamp) return undefined
+  const stem = photo.name.replace(/\.[^.]+$/, '').toLowerCase()
+  const matches = frames.filter((f: Frame) => f.video() && f.team === photo.team &&
+    f.folder === photo.folder && Math.abs(f.stamp - photo.stamp) <= 3 &&
+    f.name.toLowerCase() === stem + '.mp4' && f.seconds <= 8 &&
+    f.size <= 48 * 1024 * 1024)
+  return matches.length === 1 ? matches[0] : undefined
+}
+
+// Huawei/Android motion JPEGs may have a complete ISO BMFF file after EOI.
+// Require a plausible ftyp + both moov and mdat, not just a text occurrence.
+export function movieOffset(bytes: Uint8Array): number {
+  const n = bytes.byteLength
+  if (n < 40 || bytes[0] !== 255 || bytes[1] !== 216) return -1
+  const view = new DataView(bytes.buffer, bytes.byteOffset, n)
+  let ended = false
+  for (let p = 2; p <= n - 32; p++) {
+    if (bytes[p - 2] === 255 && bytes[p - 1] === 217) ended = true
+    if (!ended || bytes[p + 4] !== 102 || view.getUint32(p + 4) !== 0x66747970) continue
+    const size = view.getUint32(p)
+    if (size < 16 || size > 4096 || size + p > n) continue
+    let movie = false
+    let data = false
+    let pos = p + size
+    for (let boxes = 0; boxes < 96 && pos + 8 <= n; boxes++) {
+      const count = view.getUint32(pos)
+      const type = view.getUint32(pos + 4)
+      if (count < 8 || pos + count > n) break
+      if (type === 0x6d6f6f76) movie = true
+      if (type === 0x6d646174) data = true
+      if (movie && data) return p
+      pos += count
+    }
+  }
+  return -1
+}
+
+export interface Selection {
+  key: string
+  stamp: number
+  file: string
+  id: number
+  team: boolean
+  sample: number
+}
+
+export function daily(picks: Selection[], today: Date): Selection | undefined {
+  const candidates = picks.filter((p: Selection) => {
+    const date = new Date(p.stamp * 1000)
+    return p.stamp > 0 && date.getUTCFullYear() < today.getFullYear() &&
+      date.getUTCMonth() === today.getMonth() && date.getUTCDate() === today.getDate()
+  })
+  const group = candidates.length ? candidates : picks
+  const d = Date.UTC(today.getFullYear(), today.getMonth(), today.getDate()) / 86400000
+  return group.length ? group[d % group.length] : undefined
+}
+
+export function endpoint(value: string): string {
+  let host = value.trim().replace(/\/+$/, '').replace(/^https:\/\//i, '')
+  if (!/^[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:\d{1,5})?$/i.test(host) || host.indexOf('..') >= 0) {
+    throw new Error('请输入群晖的 HTTPS 域名和端口，不含路径、账号或共享链接')
+  }
+  if (host.indexOf(':') >= 0) {
+    const port = Number(host.split(':')[1])
+    if (port < 1 || port > 65535) throw new Error('端口应在 1 到 65535 之间')
+  }
+  return 'https://' + host.toLowerCase().replace(/:443$/, '')
+}
+
+export function form(values: Record<string, string>): string {
+  return Object.keys(values).map((name: string) =>
+    encodeURIComponent(name) + '=' + encodeURIComponent(values[name])).join('&')
+}
+
+export interface Reply {
+  success: boolean
+  data?: ResultData
+  error?: DsmError
+}
+interface DsmError { code: number }
+export interface ResultData {
+  sid?: string
+  synotoken?: string
+  list?: PhotoRow[]
+  id?: number
+}
+export interface Transport {
+  post(url: string, headers: Record<string, string>, body: string): Promise<Reply>
+}
+export class Batch {
+  frames: Frame[] = []
+  count: number = 0
+  more: boolean = false
+}
+
+export function explain(code: number, login: boolean): string {
+  if (login && code === 400) return '账号或密码不正确，请核对后再试'
+  if (login && code === 401) return '此账号已停用'
+  if (login && code === 402) return '群晖拒绝登录，请检查 DSM 应用程序权限（402）'
+  if (login && code === 403) return '请输入群晖的两步验证码'
+  if (login && code === 404) return '验证码无效，请使用最新的验证码'
+  if (login && code === 406) return '需要两步验证，请先在 DSM 确认账号设置'
+  if (login && code === 407) return '群晖暂时限制了登录，请稍后再试'
+  if (code === 105 || code === 803) return '账号没有此空间的访问权限'
+  if (code === 106 || code === 107 || code === 119) return '会话已失效，请重新登录'
+  if (code === 102 || code === 103 || code === 104) return '请确认群晖已安装兼容的 Synology Photos'
+  return '群晖未完成请求（' + code + '）'
+}
+
+export const PAGE_SIZE = 72
+export class Photos {
+  private sid: string = ''
+  private token: string = ''
+  private url: string
+  private wire: Transport
+  constructor(base: string, wire: Transport) {
+    this.url = endpoint(base) + '/webapi/entry.cgi'
+    this.wire = wire
+  }
+
+  headers(): Record<string, string> {
+    if (!this.sid) throw new Error('请先连接群晖')
+    const h: Record<string, string> = { 'Cookie': 'id=' + this.sid }
+    if (this.token) h['X-SYNO-TOKEN'] = this.token
+    return h
+  }
+
+  async login(account: string, password: string, otp: string): Promise<void> {
+    if (!account.trim() || !password) throw new Error('请输入账号和密码')
+    // Use the default DSM session on both login and logout. A custom
+    // SynologyPhotos session can return 402 for an authorized local user.
+    const args: Record<string, string> = {
+      api: 'SYNO.API.Auth', version: '6', method: 'login', account: account.trim(),
+      passwd: password, format: 'sid', enable_syno_token: 'yes'
+    }
+    if (otp.trim()) args['otp_code'] = otp.trim()
+    const result = await this.wire.post(this.url, {}, form(args))
+    const sid = result.data?.sid
+    if (!result.success || !sid) throw new Error(explain(result.error?.code ?? 0, true))
+    const token = result.data?.synotoken ?? ''
+    if (/[\r\n;]/.test(sid + token)) throw new Error('群晖返回的会话格式异常')
+    this.sid = sid
+    this.token = token
+  }
+
+  async logout(): Promise<void> {
+    if (!this.sid) return
+    const h = this.headers()
+    this.sid = ''
+    this.token = ''
+    const body = form({api: 'SYNO.API.Auth', method: 'logout', version: '6'})
+    await this.wire.post(this.url, h, body)
+  }
+
+  private prefix(team: boolean): string { return team ? 'SYNO.FotoTeam.' : 'SYNO.Foto.' }
+
+  async list(team: boolean, videos: boolean, offset: number, id: number = 0): Promise<Batch> {
+    const args: Record<string, string> = {
+      api: this.prefix(team) + 'Browse.Item', version: '2', method: id ? 'get' : 'list_with_filter',
+      additional: '["thumbnail","resolution","video_meta"]'
+    }
+    if (id) {
+      args['id'] = JSON.stringify([id])
+    } else {
+      args['offset'] = String(offset)
+      args['limit'] = String(PAGE_SIZE)
+      args['sort_by'] = '"takentime"'
+      args['sort_direction'] = '"desc"'
+      if (videos) args['item_type'] = '[-2]'
+    }
+    let result = await this.wire.post(this.url, this.headers(), form(args))
+    if (!id && !result.success && [103, 104, 120].includes(result.error?.code ?? 0)) {
+      const legacy: Record<string, string> = {
+        api: args['api'], method: 'list', version: '2', limit: String(PAGE_SIZE),
+        offset: String(offset), additional: args['additional']
+      }
+      if (videos) legacy['type'] = '"video"'
+      result = await this.wire.post(this.url, this.headers(), form(legacy))
+    }
+    if (!result.success) throw new Error(explain(result.error?.code ?? 0, false))
+    const rows = result.data?.list
+    if (!Array.isArray(rows)) throw new Error('无法识别群晖返回的照片列表')
+    const page = new Batch()
+    page.count = rows.length
+    page.more = !id && rows.length >= PAGE_SIZE
+    for (const row of rows) {
+      if (!Number.isSafeInteger(row.id) || row.id <= 0 || (id && row.id !== id)) continue
+      const f = frameFrom(row, team)
+      if (!videos || f.video()) page.frames.push(f)
+    }
+    return page
+  }
+
+  thumbnail(f: Frame, size: string): string {
+    return this.url + '?' + form({api: this.prefix(f.team) + 'Thumbnail', version: '2', method: 'get',
+      id: String(f.unitId || f.id), cache_key: f.cache, type: 'unit', size: size})
+  }
+
+  original(f: Frame): string {
+    return this.url + '?' + form({api: this.prefix(f.team) + 'Download', version: '1',
+      method: 'download', item_id: JSON.stringify([f.id]), force_download: 'true'})
+  }
+
+  video(f: Frame, alternate: boolean = false): string {
+    if (f.video() && !alternate) return this.original(f)
+    return this.url + '?' + form({api: this.prefix(f.team) + 'Streaming', version: '1',
+      method: 'streaming', id: String(f.id), type: '"item"', quality: '"high"', use_mov: 'true'})
+  }
+}
+
+export function localIp(value: string): string {
+  const ip = value.trim()
+  if (!ip) return ''
+  const parts = ip.split('.').map((v: string) => Number(v))
+  if (parts.length !== 4 || parts.some((p: number, i: number) =>
+    !Number.isInteger(p) || p < 0 || p > 255 || String(p) !== ip.split('.')[i]) ||
+    !(parts[0] === 10 || (parts[0] === 192 && parts[1] === 168) ||
+      (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31))) {
+    throw new Error('请填入家庭网络的内网 IPv4 地址，或留空')
+  }
+  return ip
+}
+
+export function isImage(data: ArrayBuffer): boolean {
+  if (data.byteLength < 12) return false
+  const v = new DataView(data)
+  return v.getUint16(0) === 0xffd8 || v.getUint32(0) === 0x89504e47 ||
+    v.getUint32(0) === 0x47494638 || v.getUint32(8) === 0x57454250 ||
+    v.getUint32(4) === 0x66747970 || v.getUint16(0) === 0x424d
+}
+
+export function sampleFrames(now: Date): Frame[] {
+  const names = ['山海之间', '青川', '潮汐', '松影', '晨雾', '日落时分']
+  const result: Frame[] = []
+  for (let i = 0; i < names.length; i++) {
+    const f = new Frame()
+    f.id = i + 1
+    f.sample = i + 1
+    f.name = names[i]
+    f.kind = i === 0 ? 'video' : i === 2 ? 'live' : 'photo'
+    f.seconds = i === 0 ? 6 : 0
+    f.width = 960
+    f.height = 720
+    f.stamp = Date.UTC(now.getFullYear() - (i > 2 ? 1 : 0), now.getMonth(),
+      now.getDate(), 17 - i, 28 - i) / 1000
+    result.push(f)
+  }
+  return result
+}
+
+export interface SliceInfo { start: number; total: number }
+export function checkedRange(header: string, offset: number, length: number): SliceInfo {
+  const m = /^bytes (\d+)-(\d+)\/(\d+)$/i.exec(header.trim())
+  if (!m || Number(m[1]) !== offset || Number(m[2]) + 1 - offset !== length ||
+    !Number.isSafeInteger(Number(m[3])) || Number(m[2]) >= Number(m[3])) {
+    throw new Error('服务器返回的视频片段位置不正确')
+  }
+  return { start: offset, total: Number(m[3]) }
+}

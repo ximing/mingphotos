@@ -1,0 +1,431 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { registerHooks, stripTypeScriptTypes } from 'node:module'
+import { pathToFileURL, fileURLToPath } from 'node:url'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { setTimeout as wait } from 'node:timers/promises'
+import { Photos, Frame, day, clock, duration, endpoint, localIp, frameFrom, merge, strips, galleryColumns,
+  checkedRange, daily, companion, movieOffset, sampleFrames, PAGE_SIZE, isImage } from '../entry/src/main/ets/core/Library.ts'
+
+const raw = new URL('../entry/src/main/resources/rawfile/', import.meta.url)
+const image = name => fs.readFileSync(new URL(name,raw))
+const buffer = b => b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength)
+const get = data => ({success: true, data})
+const row = (id, type = 'photo') => ({id,type,filename:'IMG_09.'+(type==='video'?'mp4':'jpg'),
+  time:Date.UTC(2024,11,25,23,57)/1000,folder_id:3, filesize:1278,
+  additional:{thumbnail:{unit_id:id+800,cache_key:id+'_1701'},video_meta:{duration:3000}}})
+const book = [row(16),row(21,'video'),row(22,'live')]
+function fake(replies = []) {
+  const seen = []
+  const api = new Photos('example.com:5001', {
+    async post(url, headers, body) {
+      seen.push({url,headers,params:Object.fromEntries(new URLSearchParams(body))})
+      return replies.shift() || get({list:book})
+    }
+  })
+  return {api,seen}
+}
+const granted = () => get({sid:'test-session',synotoken:'test-nonce'})
+const fail = code => ({success:false,error:{code}})
+
+test('HTTPS origins are normalized and cannot contain paths, credentials or queries',()=>{
+  assert.equal(endpoint(' NAS.Example.test:5001/ '),'https://nas.example.test:5001')
+  assert.equal(endpoint('https://10.0.0.2:5001'),'https://10.0.0.2:5001')
+  for (const input of ['http://x','x/#y','a:b@c','n\nas','nas:90009','nas:0','host?token=x','n..org','']) {
+    assert.throws(()=>endpoint(input))
+  }
+  for (const v of ['10.0.0.1','192.168.0.7','172.16.0.3','172.31.2.250','']) assert.equal(localIp(v),v)
+  for (const v of ['172.32.0.3','8.8.8.8','127.0.0.1','169.254.5.4','10.0.0.999','10.01.02.3','10.0.0']) assert.throws(()=>localIp(v))
+})
+
+test('password and OTP use form POST. Photo, video and thumbnail URLs carry no secrets',async()=>{
+  const {api,seen} = fake([granted()])
+  await api.login(' 家庭 ','測+%&= #','001237')
+  assert.equal(seen[0].params.passwd,'測+%&= #')
+  assert.equal(seen[0].params.otp_code,'001237')
+  assert.equal(seen[0].params.account,'家庭')
+  assert.equal(seen[0].params.session, undefined)
+  assert.equal(seen[0].url,'https://example.com:5001/webapi/entry.cgi')
+  const list = await api.list(true,true,72)
+  assert.equal(list.count,3)
+  assert.deepEqual(list.frames.map(x=>x.key()),['s21'])
+  assert.equal(seen[1].params.api,'SYNO.FotoTeam.Browse.Item')
+  assert.equal(seen[1].params.offset,'72')
+  assert.equal(seen[1].params.method,'list_with_filter')
+  assert.equal(seen[1].params.item_type,'[-2]')
+  assert.equal(seen[1].headers.Cookie,'id=test-session')
+  assert.equal(seen[1].headers['X-SYNO-TOKEN'],'test-nonce')
+  const f = list.frames[0]
+  const thumb = new URL(api.thumbnail(f,'sm'))
+  assert.equal(thumb.searchParams.get('id'),'821')
+  assert.equal(thumb.searchParams.get('type'),'unit')
+  assert.equal(JSON.parse(new URL(api.original(f)).searchParams.get('item_id'))[0],21)
+  assert.match(api.video(f,true),/SYNO.FotoTeam.Streaming/)
+  for (const url of [api.video(f),api.video(f,true),api.thumbnail(f,'sm'),api.original(f)]) {
+    assert.doesNotMatch(url,/test-session|test-nonce|_sid|synotoken|passwd/i)
+  }
+  await api.logout()
+  assert.throws(()=>api.headers())
+  assert.equal(seen.at(-1).params.method,'logout')
+  assert.equal(seen.at(-1).params.session, undefined)
+})
+
+test('bad login, OTP and permission errors do not grant access or repeat login',async()=>{
+  for (const [code,expected] of [[400,/密码/],[401,/停用/],[402,/DSM.*402/],[403,/两步/],[404,/验证码/],[407,/限制/]]) {
+    const {api,seen} = fake([fail(code)])
+    await assert.rejects(()=>api.login('a','b',''),expected)
+    assert.equal(seen.length,1)
+    assert.throws(()=>api.headers())
+  }
+  const {api,seen} = fake([granted(),fail(105),fail(119)])
+  await api.login('a','b','')
+  await assert.rejects(()=>api.list(true,false,0),/权限/)
+  await assert.rejects(()=>api.list(true,false,0),/失效/)
+  assert.equal(seen.length,3)
+})
+
+test('version fallback only for unsupported parameters or methods, offsets track raw items', async()=>{
+  const rows = Array.from({length: PAGE_SIZE},(_,i)=>row(i+1))
+  const {api,seen} = fake([granted(),fail(120),get({list:rows}),get({list:[rows.at(-1),row(80)]})])
+  await api.login('a','b','')
+  const a=await api.list(false,false,0)
+  const b=await api.list(false,false,a.count)
+  assert.equal(seen[2].params.method,'list')
+  assert.equal(seen[3].params.offset,String(PAGE_SIZE))
+  assert.equal(a.more,true); assert.equal(b.more,false)
+  assert.equal(merge(a.frames,b.frames).length,PAGE_SIZE+1)
+  assert.equal(merge(a.frames,b.frames)[0].id,80)
+})
+
+test('widget requests one authorized ID and ignores unrelated results',async()=>{
+  const {api,seen} = fake([granted()])
+  await api.login('a','b','')
+  const b=await api.list(false,false,0,22)
+  assert.equal(seen[1].params.method,'get')
+  assert.equal(seen[1].params.id,'[22]')
+  assert.deepEqual(b.frames.map(x=>x.key()),['p22'])
+  assert.equal(b.frames[0].kind,'live')
+})
+
+test('wall clock stays on the capture date. Grid ordering and grouping retain space IDs',()=>{
+  const frames=book.map(x=>frameFrom(x,false))
+  const shared=frameFrom(book[0],true)
+  assert.equal(day(shared.stamp),'2024年12月25日')
+  assert.equal(clock(shared.stamp),'23:57')
+  assert.equal(duration(3723),'1:02:03')
+  const mixed=merge(frames,[shared,shared])
+  assert.equal(mixed.length,4)
+  mixed.push(frameFrom({...row(45),time:shared.stamp-86400},false))
+  const rows=strips(mixed)
+  assert.deepEqual(rows.map(x=>x.cells.length),[3,1,1])
+  assert.equal(rows[1].label,'')
+  assert.equal(rows[2].first,4)
+  assert.equal(rows[2].label,'2024年12月24日')
+  assert.equal(strips([]).length,0)
+})
+
+test('tablet grid tracks window width without changing order or mixing dates',()=>{
+  const media=Array.from({length:17},(_,i)=>frameFrom(row(i+1),false))
+  media[16].stamp-=86400
+  for(const [width,n] of [[0,3],[378,3],[599,3],[600,4],[800,5],[960,6],[1280,8],[1800,8],[420,3]]) {
+    assert.equal(galleryColumns(width),n)
+    const lines=strips(media,n)
+    assert.deepEqual(lines.flatMap(r=>r.cells),media)
+    assert.equal(lines.at(-1).first,16)
+    assert.equal(lines.at(-1).label,day(media[16].stamp))
+    for(const r of lines) {
+      assert.equal(r.cells.length+r.paddingSlots.length,n)
+      assert.equal(media[r.first].key(),r.cells[0].key())
+    }
+  }
+})
+
+test('Photos duration fields are milliseconds, including three-second companion clips',()=>{
+  const movie = row(21,'video')
+  for (const [meta, seconds] of [[{duration:3000},3],[{duration:6000},6],[{duration_ms:3500},3.5],
+    [{duration:8001},8.001],[{duration:7200000},7200],[{},0]]) {
+    movie.additional.video_meta = meta
+    const clip = frameFrom(movie,false)
+    assert.equal(clip.seconds,seconds)
+    if (seconds>8) assert.equal(companion(frameFrom(row(20),false),[clip]),undefined)
+  }
+})
+
+test('paired MP4 stays visible. Uncertain same-name companions are not auto-paired',()=>{
+  const p=frameFrom(row(10),false),v=frameFrom(row(11,'video'),false)
+  assert.equal(companion(p,[p,v]),v)
+  for(const variant of [{seconds:80},{folder:7},{stamp:p.stamp+5},{team:true},{name:'else.mp4'}]) {
+    assert.equal(companion(p,[Object.assign(frameFrom(row(11,'video'),false),variant)]),undefined)
+  }
+  assert.equal(companion(p,[v,v]),undefined)
+  assert.equal(merge([p],[v]).length,2)
+})
+test('embedded JPEG and MP4 sample preserves every video byte and rejects false signatures',()=>{
+  const cover=image('scene3.jpg'),mp4=image('tide.mp4')
+  const embedded=Buffer.concat([cover,mp4])
+  assert.equal(movieOffset(cover),-1)
+  assert.equal(movieOffset(mp4),-1)
+  assert.equal(movieOffset(Buffer.concat([cover,mp4.subarray(0,90)])),-1)
+  assert.equal(movieOffset(embedded),cover.length)
+  assert.deepEqual(embedded.subarray(movieOffset(embedded)),mp4)
+  assert.equal(isImage(buffer(cover)),true)
+  assert.equal(isImage(buffer(Buffer.from('{"success":false}'))),false)
+})
+test('daily choices are opt-in, anniversary first, no fallback to the library',()=>{
+  const today=new Date(2026,11,25,10)
+  const a={stamp:Date.UTC(2025,11,25)/1000},b={stamp:Date.UTC(2025,10,10)/1000}
+  assert.equal(daily([],today),undefined)
+  assert.equal(daily([a,b],today),a)
+  assert.notEqual(daily([a,b],new Date(2026,11,27)),daily([a,b],new Date(2026,11,28)))
+  assert.deepEqual(sampleFrames(today).map(f=>f.kind),['video','photo','live','photo','photo','photo'])
+})
+
+test('seek offsets and lengths are checked before forwarding bytes',()=>{
+  assert.equal(checkedRange('bytes 400-799/1000',400,400).total,1000)
+  for(const v of ['bytes 0-399/1000','bytes 400-798/1000','bytes 400-799/799','bytes */400','']) {
+    assert.throws(()=>checkedRange(v,400,400))
+  }
+})
+
+// Run the production, non-UI ArkTS classes with only the OS boundaries mocked.
+const updates = new Map()
+const sent=[]
+let config, respond
+const rcp = {
+  Request: class {
+    constructor(url,method,headers,content) { Object.assign(this,{url:new URL(url),method,headers,content}) }
+  },
+  createSession(settings) {
+    config=settings
+    return {
+      async fetch(req) {
+        sent.push(req)
+        const res=await respond(req)
+        if(req.destination && res.body) {
+          const split=Math.min(37,res.body.byteLength)
+          req.destination(res.body.slice(0,split))
+          req.destination(res.body.slice(split))
+          return {...res,body:undefined}
+        }
+        return res
+      },
+      cancel(req){req.cancelled=true}, close(){}
+    }
+  }
+}
+const io = {
+  accessSync: fs.existsSync, mkdirSync: fs.mkdirSync, listFileSync: fs.readdirSync,
+  unlinkSync: fs.unlinkSync, renameSync: fs.renameSync, readTextSync:p=>fs.readFileSync(p,'utf8'),
+  OpenMode:{READ_ONLY:0,CREATE:fs.constants.O_CREAT,WRITE_ONLY:fs.constants.O_WRONLY,TRUNC:fs.constants.O_TRUNC},
+  openSync:(p,flags)=>({fd:fs.openSync(p,flags)}),closeSync:file=>fs.closeSync(file.fd),
+  writeSync:(fd,b)=>fs.writeSync(fd,typeof b==='string'?b:Buffer.from(b))
+}
+globalThis.mingStubs={rcp, fileIo:io,fileUri:{getUriFromPath:p=>pathToFileURL(p).href},
+  formBindingData:{createFormBindingData:obj=>obj}, formProvider:{updateForm:async(id,data)=>updates.set(id,data)},
+  media:{LoadingRequestError:{LOADING_ERROR_SUCCESS:0,LOADING_ERROR_NO_RESOURCE:2}}}
+registerHooks({
+  resolve(spec,ctx,next){
+    if(spec.startsWith('@kit.'))return{url:'mock:kit',shortCircuit:true}
+    if(spec.startsWith('.') && !path.extname(spec)){
+      const base=new URL(spec,ctx.parentURL)
+      for (const ext of ['.ts','.ets']) {
+        const url=base.href+ext
+        if(fs.existsSync(fileURLToPath(url)))return{url,shortCircuit:true}
+      }
+    }
+    return next(spec,ctx)
+  },
+  load(url,ctx,next){
+    if(url==='mock:kit')return{format:'module',shortCircuit:true,source:
+      'export const { rcp,fileIo,fileUri,formBindingData,formProvider,media }=globalThis.mingStubs; export const common={}, BusinessError={}, formInfo={}'}
+    if(url.endsWith('.ets'))return {format:'module',shortCircuit:true,
+      source:stripTypeScriptTypes(fs.readFileSync(new URL(url),'utf8'))}
+    return next(url,ctx)
+  }
+})
+const {Wire}=await import('../entry/src/main/ets/core/Wire.ets')
+const {VideoSource}=await import('../entry/src/main/ets/core/VideoSource.ets')
+const {Library}=await import('../entry/src/main/ets/core/Media.ets')
+const {Picks}=await import('../entry/src/main/ets/widget/Picks.ets')
+
+test('LAN DNS keeps the TLS name, disables redirects and refuses other origins',async()=>{
+  const wire=new Wire('example.test:5001','192.168.2.3')
+  assert.deepEqual(config.requestConfiguration.dns.dnsRules,[{host:'example.test',port:5001,ipAddresses:['192.168.2.3']}])
+  assert.equal(config.requestConfiguration.transfer.autoRedirect,false)
+  await assert.rejects(()=>wire.bytes('https://wrong.test/webapi/entry.cgi',{}),/只允许/)
+  respond=()=>({statusCode:302})
+  await assert.rejects(()=>wire.bytes('https://example.test:5001/webapi/entry.cgi',{}),/302/)
+  respond=()=>({statusCode:200,toJSON:()=>granted()})
+  const api=new Photos('example.test:5001',wire)
+  await api.login('a','b','')
+  assert.equal(sent.at(-1).method,'POST')
+  assert.match(sent.at(-1).headers['Content-Type'],/x-www-form-urlencoded/)
+})
+
+test('actual transport and video loader support range seeking, partial writes and closing in flight',async()=>{
+  const wire=new Wire('example.test:5001','10.2.3.4')
+  const api=new Photos('example.test:5001',wire)
+  respond=()=>({statusCode:200,toJSON:()=>granted()})
+  await api.login('a','b','')
+  const rawVideo=image('sun.mp4')
+  respond=async req=>{
+    assert.equal(req.headers.Cookie,'id=test-session')
+    const [,start,end]=/bytes=(\d+)-(\d+)/.exec(req.headers.Range).map(Number)
+    const body=rawVideo.subarray(start,end+1)
+    await wait(3)
+    return {statusCode:206,headers:{'content-range':'bytes '+start+'-'+(start+body.length-1)+'/'+rawVideo.length},body:buffer(body)}
+  }
+  const player=new VideoSource(wire,api,api.video(frameFrom(row(10,'video'),false)))
+  const pushed=[],headers=[],completed=[]
+  const handle=player.open({
+    respondHeader:(_,h)=>headers.push(h),
+    respondData:(_,pos,data)=>{const n=Math.min(509,data.byteLength);pushed.push([pos,Buffer.from(data).subarray(0,n)]);return n},
+    finishLoading:(_,code)=>completed.push(code)
+  })
+  player.read(handle,0,4096)
+  player.read(handle,16384,2048)
+  await wait(60)
+  assert.equal(headers[0]['Content-Length'],String(rawVideo.length))
+  assert.equal(pushed[0][0],16384)
+  assert.deepEqual(Buffer.concat(pushed.map(x=>x[1])),rawVideo.subarray(16384,18432))
+  player.read(handle,rawVideo.length-50,-1)
+  await wait(40)
+  assert.deepEqual(completed,[0])
+  player.read(handle,0,2000)
+  player.close(handle)
+  const length=pushed.length
+  await wait(40)
+  assert.equal(pushed.length,length)
+})
+
+test('on-disk cache, motion demo, widget opt-in, switching accounts and logout',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ming-gallery-'))
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+  const ctx={filesDir:root,cacheDir:root,resourceManager:{getRawFileContent:async name=>image(name)}}
+  const app=new Library(ctx)
+  const data=await app.page(false,false,0)
+  assert.equal((await app.page(false,true,0)).frames.length,1)
+  const photo=data.frames[2]
+  const [a,b]=await Promise.all([app.obtain(photo,'xl'),app.obtain(photo,'xl')])
+  assert.equal(a,b)
+  assert.deepEqual(fs.readFileSync(a),image('scene3.jpg'))
+  assert.deepEqual(fs.readFileSync(await app.obtain(photo,'movie')),image('tide.mp4'))
+  const picks=new Picks(root)
+  picks.enter('A')
+  picks.track('320',false)
+  await assert.rejects(()=>picks.toggle(data.frames[0],app),/仅支持/)
+  await picks.toggle(photo,app)
+  assert.equal(updates.get('320').pick,'d3')
+  const saved=new Picks(root)
+  assert.equal(saved.items().length,1)
+  const file=saved.pathFor(saved.items()[0])
+  assert.deepEqual(fs.readFileSync(file),image('scene3.jpg'))
+  saved.enter('B')
+  assert.equal(fs.existsSync(file),false)
+  assert.equal(updates.get('320').photo,'')
+  assert.equal(saved.items().length,0)
+  app.close()
+  assert.equal(fs.existsSync(a),false)
+  await assert.rejects(()=>app.obtain(photo,'xl'),/关闭/)
+})
+
+test('a NAS ignoring Range cannot send an unbounded movie into the player buffer', async()=>{
+  const wire=new Wire('example.test:5001','10.0.0.2')
+  const url='https://example.test:5001/webapi/entry.cgi?method=streaming'
+  for(const rejects of [false,true]) {
+    let delivered=0
+    respond=req=>{
+      assert.equal(req.headers.Range,'bytes=0-1048575')
+      const chunk=new ArrayBuffer(1024*1024)
+      for(let i=0;i<4096 && !req.cancelled;i++){
+        req.destination(chunk)
+        delivered++
+      }
+      if(rejects)throw {code:1007900992}
+      return {statusCode:200,headers:{}}
+    }
+    await assert.rejects(wire.range(url,{},0,1024*1024),/分段/)
+    assert.equal(delivered,17)
+    assert.equal(sent.at(-1).cancelled,true)
+  }
+  respond=()=>({statusCode:206,body:buffer(Buffer.from('ok')),headers:{'content-range':'bytes 0-1/2'}})
+  assert.equal(Buffer.from((await wire.range(url,{},0,2)).data).toString(),'ok')
+  wire.close()
+})
+
+test('small MP4 response without range support stays in memory and is sliced for seeks',async()=>{
+  const wire=new Wire('https://example.test:443','10.0.0.2')
+  assert.equal(config.requestConfiguration.proxy,'no-proxy')
+  const url='https://example.test/webapi/entry.cgi?method=streaming'
+  const source=image('tide.mp4')
+  let calls=0
+  respond=()=>{calls++;return {statusCode:200,body:buffer(source),headers:{}}}
+  const first=await wire.range(url,{},0,1024)
+  const last=await wire.range(url,{},source.length-20,512)
+  assert.deepEqual(Buffer.from(first.data),source.subarray(0,1024))
+  assert.deepEqual(Buffer.from(last.data),source.subarray(-20))
+  assert.equal(calls,1)
+  respond=()=>({statusCode:200,body:buffer(Buffer.from('{"success":false}')),headers:{}})
+  await assert.rejects(()=>wire.range(url+'&id=3',{},0,1024),/分段/)
+  wire.close()
+})
+test('offline demo cannot replace desktop choices from a real account',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ming-gallery-'))
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+  const live=new Picks(root)
+  live.enter('example-account')
+  const fixture={data:async()=>buffer(image('scene2.jpg'))}
+  await live.toggle(frameFrom(row(101),false),fixture)
+  assert.equal(live.holdsPrivatePicks(),true)
+  const demo=new Picks(root,live.holdsPrivatePicks())
+  demo.enter('demo')
+  await demo.toggle(sampleFrames(new Date())[1],fixture)
+  demo.clear()
+  assert.equal(new Picks(root).items()[0].key,'p101')
+  live.clear()
+  assert.equal(new Picks(root).items().length,0)
+})
+
+test('date lookup uses the selected space, verifies range and rejects servers ignoring dates',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ming-date-'))
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+  const lib=new Library({filesDir:root,cacheDir:root},'https://example.test:5001')
+  respond=()=>({statusCode:200,toJSON:()=>get({sid:'example'})})
+  await lib.api.login('test','test','')
+  const target=row(99)
+  const range=[{start_time:target.time-10,end_time:target.time+10}]
+  respond=()=>({statusCode:200,toJSON:()=>get({list:[target]})})
+  assert.equal((await lib.dates(true,range)).frames[0].key(),'s99')
+  const params=new URLSearchParams(sent.at(-1).content)
+  assert.equal(params.get('api'),'SYNO.FotoTeam.Browse.Item')
+  assert.deepEqual(JSON.parse(params.get('time')),range)
+  target.time+=60
+  await assert.rejects(()=>lib.dates(false,range),/指定日期/)
+  lib.close()
+})
+
+test('video highlights survive reopen only in the original account and are not stored in demo',t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ming-marks-'))
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+  const ctx={filesDir:root,cacheDir:root}
+  const f=frameFrom(row(2,'video'),false)
+  const lib=new Library(ctx,'https://example.test')
+  lib.setOwner('A')
+  lib.mark(f,5,false)
+  lib.mark(f,0,false)
+  assert.deepEqual(lib.mark(f,5,false),[0,5])
+  const next=new Library(ctx,'https://example.test')
+  next.setOwner('A')
+  assert.deepEqual(next.moments(f),[0,5])
+  assert.deepEqual(next.mark(f,5,true),[0])
+  const demo=new Library(ctx)
+  demo.setOwner('demo')
+  demo.mark(f,3,false)
+  next.setOwner('A')
+  assert.deepEqual(next.moments(f),[0])
+  next.setOwner('B')
+  assert.deepEqual(next.moments(f),[])
+  assert.equal(fs.existsSync(path.join(root,'highlights.json')),false)
+})

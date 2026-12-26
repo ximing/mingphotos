@@ -1,0 +1,290 @@
+import { sizeLabel } from '../core/Discovery'
+import { BackupQueue, BackupRow, TransferView } from '../core/Queue'
+import { AssetAlbum } from '../core/Asset'
+import { two } from '../core/Library'
+
+@Component
+export struct BackupPane {
+  queue?: BackupQueue
+  @Prop state: TransferView = new TransferView()
+  @Prop albumsEnabled: boolean = false
+  @Prop demo: boolean = false
+  @Prop targetHost: string = ''
+  @Prop targetUser: string = ''
+  @State private expanded: boolean = false
+  @State private page: number = 0
+  @State private wide: boolean = false
+  @State private choice: number = -1
+  @State private videos: boolean = false
+
+  private free(): boolean {
+    return ['idle', 'done', 'cancelled'].includes(this.state.phase)
+  }
+
+  private title(): string {
+    switch (this.state.phase) {
+      case 'ready': return '待确认  ·  ' + this.state.total + ' 项'
+      case 'running': return this.demo ? '正在演练' : '备份中'
+      case 'failed': return '有一项需要重试'
+      case 'paused': return '已暂停'
+      case 'done': return this.demo ? '演练完成' : '已完成检查'
+      case 'picking': return '等待选择'
+      case 'albums': return '选择一个相册'
+      default: return this.demo ? '体验手机备份' : '备份到个人空间'
+    }
+  }
+
+  private pick(moving: boolean = false, recover: boolean = false): void {
+    this.page = 0
+    this.expanded = false
+    this.queue?.pick(moving, recover)
+  }
+
+  private rowLabel(row: BackupRow): string {
+    if (row.status === 'saved') return '已校验'
+    if (row.status === 'skipped') return '已存在'
+    if (row.status === 'failed') return '需重试'
+    if (this.state.prior) return '待核对'
+    return this.state.phase === 'ready' ? '待确认' : '待核对'
+  }
+
+  private pageRows(): BackupRow[] {
+    const rows = this.state.rows
+    if (!this.expanded) return []
+    const start = this.page * 5 < rows.length ? this.page * 5 : 0
+    return rows.slice(start, start + 5)
+  }
+
+  private checkedAt(): string {
+    const date = new Date(this.state.last)
+    return (date.getMonth() + 1) + ' 月 ' + date.getDate() + ' 日   ' + two(date.getHours()) + ':' + two(date.getMinutes())
+  }
+
+  @Builder
+  primary(label: string, action: () => void) {
+    Button(label).width('100%').height(46).fontSize(15).fontWeight(FontWeight.Medium)
+      .backgroundColor('#155D52').fontColor('#FFFFFF').onClick(action)
+  }
+
+  @Builder
+  secondary(label: string, action: () => void) {
+    Button(label).width('100%').height(43).fontSize(14)
+      .backgroundColor('#E9F1EC').fontColor('#245F53').onClick(action)
+  }
+
+  @Builder
+  hint(label: string) {
+    Text(label).fontColor('#617670').fontSize(13).lineHeight(20).width('100%')
+  }
+
+  @Builder
+  stat(label: string, position: number) {
+    Column({space: 4}) {
+      Text(String(position === 0 ? this.state.saved : position === 1 ? this.state.skipped :
+        position === 2 ? this.state.failed : this.state.total)).fontSize(22).fontColor('#173C36').fontWeight(FontWeight.Bold)
+      Text(label).fontSize(12).fontColor('#627870')
+    }.layoutWeight(1)
+  }
+
+  @Builder
+  albums() {
+    this.hint('开启后会先备份该相册的已有照片，之后回到映日时检查新增内容。照片附带的动态片段始终包含在内。')
+    ForEach(this.state.albums, (album: AssetAlbum, i: number) => {
+      Row({space: 10}) {
+        Image($r('app.media.ic_picture')).width(21).height(21).fillColor('#275F55')
+        Text(album.name).fontColor('#193F37').layoutWeight(1).fontSize(15).maxLines(2)
+        Text(album.count + ' 项').fontSize(12).fontColor('#688078')
+        Radio({value: String(i), group: 'mobile-album'}).checked(this.choice === i)
+          .onChange((selected: boolean) => { if (selected) this.choice = i })
+      }.width('100%').padding(10).borderRadius(13)
+        .backgroundColor(this.choice === i ? '#DFEDE5' : '#F3F6F3').onClick(() => { this.choice = i })
+    }, (a: AssetAlbum) => a.uri)
+    Row() {
+      Text('包含普通视频').fontSize(15).fontColor('#284C45').layoutWeight(1)
+      Toggle({type: ToggleType.Switch, isOn: this.videos}).selectedColor('#22685B')
+        .onChange((v: boolean) => { this.videos = v })
+    }.width('100%')
+    if (this.choice >= 0 && this.choice < this.state.albums.length) {
+      this.primary(this.demo ? '模拟开启并备份' : '开启并备份所选相册', () => this.queue?.enable(this.choice, this.videos))
+    }
+    this.secondary('返回', () => this.queue?.cancel())
+  }
+
+  @Builder
+  receipt() {
+    Column({space: 10}) {
+      Row() {
+        Text(this.state.prior ? '上次手选' : this.state.phase === 'ready' ? '所选文件' : '手选明细')
+          .fontSize(15).fontWeight(FontWeight.Medium).fontColor('#173D35').layoutWeight(1)
+        Button(this.expanded ? '收起' : '查看 ' + this.state.rows.length + ' 项')
+          .height(34).fontSize(13).fontColor('#155D52').backgroundColor('#E6F2EB')
+          .onClick(() => { this.page = 0; this.expanded = !this.expanded })
+      }.width('100%')
+      if (this.expanded) {
+        ForEach(this.pageRows(), (row: BackupRow) => {
+          Divider().color('#DBE7DF')
+          Row({space: 8}) {
+            Column({space: 4}) {
+              Text(row.name).fontSize(14).fontColor('#213F38').width('100%')
+              Text((row.moving ? '动态照片  ·  ' : '') + sizeLabel(row.bytes))
+                .fontSize(12).fontColor('#637972').width('100%')
+            }.layoutWeight(1)
+            Text(this.rowLabel(row)).fontSize(13).fontColor(row.status === 'failed' ? '#A4452B' : '#1D6757')
+          }.width('100%')
+          if (row.targets.length > 0) {
+            Text(row.targets.join('\n')).fontSize(12).fontColor('#57746A').width('100%')
+          }
+        }, (r: BackupRow) => r.key + r.status + r.targets.length + this.state.phase)
+        if (this.state.rows.length > 5) {
+          Row({space: 6}) {
+            Button('上一页').layoutWeight(1).height(34).fontSize(13).enabled(this.page > 0)
+              .backgroundColor('#E4EDE7').fontColor('#245F53').onClick(() => { this.page-- })
+            Text((this.page + 1) + ' / ' + Math.ceil(this.state.rows.length / 5))
+              .fontSize(12).fontColor('#516A60')
+            Button('下一页').layoutWeight(1).height(34).fontSize(13).enabled((this.page + 1) * 5 < this.state.rows.length)
+              .backgroundColor('#E4EDE7').fontColor('#245F53').onClick(() => { this.page++ })
+          }.width('100%')
+        }
+      }
+      if (this.state.prior && this.state.remaining > 0) {
+        this.hint('上次还有 ' + this.state.remaining + ' 项未确认完成。请重新选择清单中待核对和需重试的原件。')
+        this.secondary('重选未完成的文件', () => this.pick(false, true))
+      }
+    }.width('100%').padding(12).backgroundColor('#F3F7F4').borderRadius(16)
+  }
+
+  @Builder
+  task() {
+    Column({space: 14}) {
+      Row({space: 10}) {
+        Image($r('app.media.ic_upload')).width(25).height(25)
+        Text(this.title()).fontSize(20).fontColor('#173D35').fontWeight(FontWeight.Bold).layoutWeight(1)
+      }.width('100%')
+      if (this.demo) {
+        Text('演示时不读取图库，也不上传文件').fontSize(13).lineHeight(20).fontColor('#855B28')
+          .padding(10).width('100%').backgroundColor('#FCF2DE').borderRadius(11)
+      } else {
+        Column({space: 4}) {
+          Text(this.targetUser + '  ·  个人空间').fontSize(15).fontWeight(FontWeight.Medium)
+            .fontColor('#1C4C41').width('100%')
+          this.hint(this.targetHost)
+          this.hint('/home/Photos/MobileBackup/映日/年/月')
+        }.width('100%').padding(12).borderRadius(14).backgroundColor('#F1F6F2')
+      }
+      if (this.state.phase === 'albums') {
+        this.albums()
+      } else if (this.state.phase === 'picking') {
+        LoadingProgress().width(36).height(36).color('#28665C')
+      } else {
+        if (this.state.total && this.state.phase !== 'ready') {
+          Row() {
+            this.stat('已校验', 0)
+            this.stat('已存在', 1)
+            this.stat('需重试', 2)
+            this.stat('已发现', 3)
+          }.width('100%').padding({top: 14, bottom: 14}).borderRadius(14).backgroundColor('#EFF5EF')
+        }
+        if (this.state.phase === 'ready' && !this.demo) {
+          this.hint(this.state.selectedBytes > 0 ?
+            '预计 ' + sizeLabel(this.state.selectedBytes) + (this.state.unknownSize ? '，部分文件或动态片段大小待导出后核对' : '') :
+            '文件大小待导出后核对')
+        }
+        if (this.state.current) {
+          Text(this.state.current).fontSize(15).maxLines(2).textOverflow({overflow: TextOverflow.Ellipsis})
+            .fontColor('#2F4C46').width('100%')
+        }
+        if (this.state.status) {
+          Text(this.state.status).fontColor('#617670').fontSize(13).lineHeight(20).width('100%')
+        }
+        if (this.state.phase === 'running') {
+          Progress({value: this.state.percent, total: 100, type: ProgressType.Linear}).width('100%')
+            .color('#338B73').backgroundColor('#DAE6E1')
+        }
+        if (this.state.message) {
+          Text(this.state.message).fontSize(14).lineHeight(21)
+            .fontColor(this.state.failed ? '#AA4933' : '#286459').width('100%')
+        }
+        if (this.state.rows.length > 0 && this.state.phase !== 'running') { this.receipt() }
+        if (this.state.phase === 'ready' && !this.demo) {
+          this.hint('确认后仅保留本批手选记录。重名时先核对文件，已有原件会保留。')
+        }
+        if (this.free()) {
+          this.primary(this.demo ? '选择 3 项演示素材' : '从图库选择照片和视频', () => this.pick())
+          if (!this.demo) { this.secondary('只选动态照片', () => this.pick(true)) }
+        } else if (this.state.phase === 'running') {
+          this.secondary('暂停', () => this.queue?.pause())
+        } else {
+          this.primary(this.state.phase === 'ready' ? this.demo ? '开始演练' : '确认备份到群晖' :
+            this.state.phase === 'failed' ? '重试并继续' : '继续', () => this.queue?.run())
+          if (this.state.phase === 'failed' && this.state.manual && this.state.remaining > 1) {
+            this.secondary('仅重试这一项', () => this.queue?.run(true))
+          }
+          this.secondary(!this.state.manual && this.state.automatic && this.state.phase !== 'ready' ? '取消任务并关闭自动备份' : '取消任务',
+            () => this.queue?.cancel())
+        }
+        if (this.state.recent.length && (!this.state.rows.length || this.state.phase === 'running')) {
+          Divider().color('#ECF0EC')
+          ForEach(this.state.recent, (row: string) => {
+            Text(row).width('100%').fontSize(13).fontColor('#49635B').maxLines(1).textOverflow({overflow: TextOverflow.Ellipsis})
+          })
+        }
+      }
+    }.padding(19).borderRadius(22).backgroundColor('#FFFFFF').width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  settings() {
+    Column({space: 13}) {
+      Row() {
+        Text('仅 Wi-Fi').fontColor('#1C423A').fontSize(16).fontWeight(FontWeight.Medium).layoutWeight(1)
+        Toggle({type: ToggleType.Switch, isOn: this.state.wifi}).selectedColor('#206858')
+          .enabled(this.free() || this.state.phase === 'paused').onChange((v: boolean) => this.queue?.setWifi(v))
+      }.width('100%')
+      if (this.state.wifi) { this.hint('开始每个文件前先检查 Wi-Fi。') }
+      else { this.hint('允许使用移动数据，视频可能消耗较多流量。') }
+      Divider().color('#E5EBE6')
+      if (!this.albumsEnabled) {
+        Text('系统选择器').fontSize(17).fontColor('#163D36').fontWeight(FontWeight.Bold)
+        this.hint('每次最多选 50 项。只读取你选中的内容，动态照片和配套短片会一起备份。')
+        this.hint('此版本不自动读取整个相册。如要备份新照片，请再次选择后确认。')
+      } else {
+      Text('前台自动备份').fontSize(17).fontColor('#163D36').fontWeight(FontWeight.Bold)
+      if (this.state.automatic) {
+        Text(this.state.albumName + (this.state.videos ? '  ·  照片和视频' : '  ·  照片和动态片段'))
+          .fontColor('#617670').fontSize(13).width('100%')
+        if (this.free()) {
+          this.primary('检查新增内容', () => this.queue?.startAlbum())
+          this.secondary('重新核对整个相册', () => this.queue?.startAlbum(true))
+        }
+        this.secondary('关闭自动备份', () => this.queue?.disable())
+      } else {
+        this.hint('开启后仅备份你选择的相册。登录后和回到前台时检查新增照片，停留期间每 5 分钟检查一次。')
+        if (this.free()) {
+          this.secondary(this.demo ? '体验选择相册' : '授权并选择相册', () => {
+            this.choice = -1
+            this.videos = this.state.videos
+            this.queue?.chooseAlbum()
+          })
+        }
+      }
+      }
+      if (this.state.last > 0) { Text('上次完成    ' + this.checkedAt()).fontColor('#617670').fontSize(13).width('100%') }
+      Divider().color('#E5EBE6')
+      this.hint('只新增，不删除或覆盖。核对目标目录里的同名文件。相册其他目录已有的原片仍可能重复。')
+      if (!this.demo) {
+        this.hint('需要 File Station 写入权限。备份时请保持应用在前台，等群晖完成索引后再查看。')
+      }
+    }.padding(19).borderRadius(22).backgroundColor('#FFFFFF').width('100%').alignItems(HorizontalAlign.Start)
+  }
+
+  build() {
+    Scroll() {
+      Flex({direction: this.wide ? FlexDirection.Row : FlexDirection.Column, alignItems: ItemAlign.Start}) {
+        Column() { this.task() }.width(this.wide ? '57%' : '100%').flexShrink(0)
+        Column() { this.settings() }.width(this.wide ? '43%' : '100%').flexShrink(0)
+          .padding({left: this.wide ? 16 : 0, top: this.wide ? 0 : 14})
+      }.width('100%').constraintSize({maxWidth: 1070}).padding({left: 15, right: 15, top: 8, bottom: 30})
+    }.height('100%').width('100%').align(Alignment.Top).scrollBar(BarState.Auto)
+      .onAreaChange((_: Area, a: Area) => { this.wide = Number(a.width) >= 700 })
+  }
+}

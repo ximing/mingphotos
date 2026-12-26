@@ -1,0 +1,28 @@
+{
+  "string": [
+    {
+      "name": "entry_desc",
+      "value": "从群晖回看照片和视频"
+    },
+    {
+      "name": "card_name",
+      "value": "今日推荐"
+    },
+    {
+      "name": "card_desc",
+      "value": "每天从桌面精选轮播照片。点照片回看，点右上角换一张。"
+    },
+    {
+      "name": "history_card_name",
+      "value": "历史上的今天"
+    },
+    {
+      "name": "history_card_desc",
+      "value": "只展示你选过的往年同日照片。没有匹配时保留空白。"
+    },
+    {
+      "name": "backup_reason",
+      "value": "选择相册并自动备份新增照片和视频到你的群晖。手动选择无需授权整个图库。"
+    }
+  ]
+}

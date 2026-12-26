@@ -1,0 +1,101 @@
+// Source-level regression checks for the app's current ArkTS conventions.
+// These do not prove the behavior of dynamic code, a compiled HAP or a real NAS.
+import { readFileSync, readdirSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
+
+const main = fileURLToPath(new URL('../entry/src/main/', import.meta.url))
+const permissions = new Set(['ohos.permission.INTERNET', 'ohos.permission.GET_NETWORK_INFO', 'ohos.permission.READ_IMAGEVIDEO'])
+const endpoints = new Set([
+  'SYNO.API.Auth', 'SYNO.Foto.', 'SYNO.FotoTeam.',
+  'SYNO.Foto.Browse.Item', 'SYNO.FotoTeam.Browse.Item',
+  'SYNO.FileStation.List', 'SYNO.FileStation.MD5', 'SYNO.FileStation.Upload'
+])
+const readMethods = new Set([
+  'login', 'logout', 'get', 'list', 'list_with_filter', 'download', 'streaming',
+  'getinfo', 'start', 'status'
+])
+
+// Keep quoted strings (including file://media/ URIs) while skipping comments.
+function uncomment(text) {
+  return text.replace(/'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`|\/\/[^\n]*|\/\*[\s\S]*?\*\//g,
+    token => token.startsWith('/') ? ' ' : token)
+}
+
+export function checkSource(file, text) {
+  const code = uncomment(text)
+  const reject = reason => { throw new Error(file + ' — ' + reason) }
+  if (file === 'module.json5') {
+    for (const { name } of JSON.parse(text).module.requestPermissions) {
+      if (!permissions.has(name)) reject('未审核的应用权限 ' + name)
+    }
+    return
+  }
+  for (const [name] of code.matchAll(/\bohos\.permission\.\w+/g)) {
+    if (!permissions.has(name)) reject('未审核的应用权限 ' + name)
+  }
+
+  const upload = file === 'core/Upload.ts'
+  for (const [api] of code.matchAll(/\bSYNO\.[\w.]+/gi)) {
+    if (!endpoints.has(api) || (!upload && api === 'SYNO.FileStation.Upload')) reject('未审核的 NAS 接口 ' + api)
+  }
+  // Object literals, bracket/dot assignments and query strings. The item
+  // browser currently has exactly one conditional method selection.
+  const requests = code.replace(/\bid\s*\?\s*'get'\s*:\s*'list_with_filter'/g, "'get'")
+  for (const match of requests.matchAll(/\bmethod\b(?:['"`]\s*\]?)?\s*[:=]\s*/gi)) {
+    const value = requests.slice(match.index + match[0].length)
+    const method = /^(['"`])(\w+)\1(?!\s*\+)/.exec(value)?.[2]
+    if (!readMethods.has(method) && !(upload && method === 'upload')) reject('未审核的 NAS 请求方法')
+  }
+  if (/['"`](?:DELETE|PUT|PATCH|MOVE|COPY)['"`]|\b(?:session|wire|client|http)\s*\.\s*(?:delete|put|patch|move)\s*\(/i.test(code)) {
+    reject('不允许修改原件的 HTTP 请求')
+  }
+
+  // Keep the reviewed fields together and pass them directly to send().
+  // Ignore whitespace between tokens, preserving literal values.
+  let rest = code
+  if (upload) {
+    const form = /const\s+fields\s*:[^={]+=\s*\{([^{}]+)\}\s*const\s+reply\s*=\s*await\s+station\.send\(\s*fields\s*,\s*target\s*\)/
+    const args = form.exec(code)?.[1].replace(/'[^']*'|\s+/g, token => token.trim())
+    const allowed = "api:'SYNO.FileStation.Upload',version:'2',method:'upload'," +
+      "path:folder,create_parents:'true',overwrite:'false',mtime:String(takenMs),crtime:String(takenMs)"
+    if (args !== allowed || !/\bBACKUP_ROOT\s*=\s*'\/home\/Photos\/MobileBackup\/映日'(?!\s*\+)/.test(code)) {
+      reject('原件上传目录或防覆盖参数已改变')
+    }
+    rest = code.replace(form, '')
+  }
+  if (/\b(?:overwrite|create_parents)\b|SYNO\.FileStation\.Upload|\bfields(?:\.\w+|\[[^\]]+\])\s*=(?!=)/i.test(rest)) {
+    reject('额外的上传参数可能覆盖原件')
+  }
+
+  if (/\b(?:MediaAssetChangeRequest|MediaAlbumChangeRequest|applyChanges|commitModify|createAssets?|deleteAssets?|trashAssets?|removeAssets?|addAssets?|modifyAsset|deleteAlbums?|deletePhotos?|saveGallery)\b/.test(code)) {
+    reject('不允许写入或删除系统图库')
+  }
+  // Map.delete and private file cleanup are valid. Check media URIs separately.
+  if (/\b(?:asset|photoAsset)\.open(?:Sync)?\s*\(\s*['"][^'"]*[wa+]/i.test(code)) reject('图库原件禁止写入')
+  const media = /\b(?:\w*Uri|photoUris)\b|file:\/\/media\/|\b(?:asset|source)\.fd\b/i
+  for (const [, operation, args] of code.matchAll(/\b(open|unlink|rename|moveFile|truncate|write|writeFile|copyFile|discard|removeTemp|saveFile)(?:Sync)?\s*\(([^)]*)\)/g)) {
+    const target = operation === 'copyFile' ? args.slice(args.indexOf(',') + 1) : args
+    if (!media.test(target)) continue
+    if (operation === 'open' && /,\s*fs\.OpenMode\.READ_ONLY\s*$/.test(args)) continue
+    reject('图库 URI 只能只读打开')
+  }
+  if (file === 'core/Phone.ets' && !/fs\.open\(\s*uri\s*,\s*fs\.OpenMode\.READ_ONLY\s*\)/.test(code)) {
+    reject('图库原件的只读打开方式已改变')
+  }
+}
+
+export function checkOriginals() {
+  checkSource('module.json5', readFileSync(join(main, 'module.json5'), 'utf8'))
+  const dir = join(main, 'ets')
+  const files = readdirSync(dir, { recursive: true }).filter(file => /\.(?:ets|ts|m?js)$/.test(file))
+  for (const required of ['core/Upload.ts', 'core/Phone.ets']) {
+    if (!files.includes(required)) throw new Error('缺少原件检查目标 ' + required)
+  }
+  for (const file of files) checkSource(file, readFileSync(join(dir, file), 'utf8'))
+}
+
+if (import.meta.main) {
+  checkOriginals()
+  console.log('原件保护源码检查通过')
+}

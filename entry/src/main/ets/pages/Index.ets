@@ -1,0 +1,756 @@
+import { PrivacySheet } from '../views/PrivacySheet'
+import { display } from '@kit.ArkUI'
+import { albumCapable, backupFor, forgetBackup } from '../core/Backup'
+import { BackupQueue, TransferView } from '../core/Queue'
+import { browse, dateQuery, TimeWindow, hingeFor, Hinge, navigationSize } from '../core/Discovery'
+import { loginLayout } from '../core/Layout'
+import { BackupPane } from '../views/BackupPane'
+import { common } from '@kit.AbilityKit'
+import { fileIo as fs } from '@kit.CoreFileKit'
+import { Frame, Selection, merge } from '../core/Library'
+import { Library, saveFile, discard } from '../core/Media'
+import { Picks } from '../widget/Picks'
+import { addressFor, readAddress, selectAddress } from '../core/Identity'
+import type { Address } from '../core/Identity'
+import { Connect, ConfirmConnection } from '../views/Connect'
+import { Desk, MemoryCover } from '../views/Desk'
+import { Timeline } from '../views/Feed'
+import { Viewer } from '../views/Viewer'
+
+interface LocalRecord { owner: string; items?: Selection[] }
+
+@Entry
+@Component
+struct Index {
+  @State private policyMode: string = ''
+  @State private connected: boolean = false
+  @State private signing: boolean = false
+  @State private decision: string = ''
+  private resolveDecision?: (answer: string) => void
+  private previous?: Address
+  @State private host: string = ''
+  @State private ip: string = ''
+  @State private account: string = ''
+  @State private loginError: string = ''
+  @State private tab: number = 0
+  @State private team: boolean = false
+  @State private frames: Frame[] = []
+  @State private catalog: Frame[] = []
+  @State private filtered: Frame[] = []
+  @State private search: boolean = false
+  @State private query: string = ''
+  @State private kind: string = ''
+  @State private narrowed: boolean = false
+  @State private widthVp: number = 360
+  @State private heightVp: number = 720
+  @State private hinge: Hinge = new Hinge()
+  @State private transfer: TransferView = new TransferView()
+  @StorageProp('foreground') @Watch('focusChanged') private foreground: boolean = true
+  private supportsAlbums: boolean = false
+  private queue?: BackupQueue
+  private checkTimer: number = -1
+  private periods: TimeWindow[] = []
+  private top: number = 0
+  private left: number = 0
+  private fold: (status: display.FoldStatus) => void = () => this.checkFold()
+  @State private single: Frame[] = []
+  @State private loading: boolean = false
+  @State private more: boolean = true
+  @State private error: string = ''
+  @State private active: number = -1
+  @State private selected: Selection[] = []
+  @State private choosing: boolean = false
+  @State private settings: boolean = false
+  @State private generation: number = 0
+  @StorageLink('openPick') @Watch('incoming') private openPick: string = ''
+  private library?: Library
+  private book?: Picks
+  private cursor: number = 0
+  private session: number = 0
+  private ctx: common.UIAbilityContext = this.getUIContext().getHostContext() as common.UIAbilityContext
+
+  focusChanged(): void {
+    this.queue?.foreground(this.foreground)
+    if (this.foreground) this.checkFold()
+  }
+
+  private checkFold(): void {
+    try {
+      if (!display.isFoldable()) return
+      const state = display.getFoldStatus()
+      if (state === display.FoldStatus.FOLD_STATUS_HALF_FOLDED ||
+        state === display.FoldStatus.FOLD_STATUS_HALF_FOLDED_WITH_SECOND_EXPANDED ||
+        state === display.FoldStatus.FOLD_STATUS_EXPANDED_WITH_SECOND_HALF_FOLDED ||
+        state === display.FoldStatus.FOLD_STATUS_HALF_FOLDED_WITH_SECOND_HALF_FOLDED ||
+        state === display.FoldStatus.FOLD_STATUS_FOLDED_WITH_SECOND_HALF_FOLDED) {
+        const ui = this.getUIContext()
+        for (const r of display.getCurrentFoldCreaseRegion().creaseRects) {
+          const next = hingeFor(this.widthVp, this.heightVp,
+            ui.px2vp(r.left) - this.left, ui.px2vp(r.top) - this.top, ui.px2vp(r.width), ui.px2vp(r.height))
+          if (next.left || next.top) { this.hinge = next; return }
+        }
+      }
+    } catch (_) {}
+    this.hinge = new Hinge()
+  }
+
+  private resize(a: Area): void {
+    this.widthVp = Number(a.width)
+    this.heightVp = Number(a.height)
+    this.left = Number(a.globalPosition.x)
+    this.top = Number(a.globalPosition.y)
+    this.checkFold()
+  }
+
+  aboutToAppear(): void {
+    try { if (display.isFoldable()) display.on('foldStatusChange', this.fold) } catch (_) {}
+    this.book = new Picks(this.ctx.filesDir)
+    try { this.previous = readAddress(fs.readTextSync(this.ctx.filesDir + '/address.json')) }
+    catch (_) { this.previous = undefined }
+    if (this.previous) {
+      this.host = this.previous.host
+      this.ip = this.previous.ip
+      this.account = this.previous.account
+    }
+    if (this.openPick.startsWith('d') &&
+      this.book.items().some((p: Selection) => p.key === this.openPick)) this.connect('', '', true)
+  }
+
+  aboutToDisappear(): void {
+    this.answer('cancel')
+    clearInterval(this.checkTimer)
+    this.queue?.close()
+    try { if (display.isFoldable()) display.off('foldStatusChange', this.fold) } catch (_) {}
+    this.library?.close()
+    ++this.session
+  }
+
+  onBackPress(): boolean {
+    if (this.policyMode) { this.policyMode = ''; return true }
+    if (this.decision) { this.answer('cancel'); return true }
+    if (this.active >= 0) { this.dismiss(); return true }
+    if (this.settings) { this.settings = false; return true }
+    if (this.search) { this.hideSearch(); return true }
+    if (this.connected && this.tab !== 0) { this.changeTab(0); return true }
+    return false
+  }
+
+  private toast(label: string): void {
+    try { this.getUIContext().getPromptAction().showToast({message: label, duration: 2200}) } catch (_) {}
+  }
+
+  private ask(step: string): Promise<string> {
+    return new Promise<string>((resolve: (value: string) => void) => {
+      this.resolveDecision = resolve
+      this.decision = step
+    })
+  }
+
+  private answer(choice: string): void {
+    const resolve = this.resolveDecision
+    this.resolveDecision = undefined
+    this.decision = ''
+    if (resolve) resolve(choice)
+  }
+
+  private localOwners(): string[] {
+    const owners: string[] = []
+    for (const name of ['desk/choices.json', 'highlights.json', 'mobile-backup.json']) {
+      const file = this.ctx.filesDir + '/' + name
+      try {
+        if (!fs.accessSync(file)) continue
+        const record = JSON.parse(fs.readTextSync(file)) as LocalRecord
+        if (name === 'desk/choices.json' && record.items?.length === 0) continue
+        owners.push(typeof record.owner === 'string' ? record.owner : '')
+      } catch (_) { owners.push('') }
+    }
+    return owners
+  }
+
+  private remember(address: Address): void {
+    const file = this.ctx.filesDir + '/address.json'
+    const text = JSON.stringify(address)
+    try {
+      saveFile(file + '.tmp', text)
+      if (fs.readTextSync(file + '.tmp') !== text) throw new Error()
+      fs.renameSync(file + '.tmp', file)
+    } catch (_) {
+      discard(file + '.tmp')
+      throw new Error('无法保存连接，请检查本机可用空间')
+    }
+    this.previous = address
+    this.host = address.host
+    this.ip = address.ip
+    this.account = address.account
+  }
+
+  private async connect(password: string, otp: string, demo: boolean): Promise<void> {
+    if (this.signing || this.connected) return
+    this.signing = true
+    this.loginError = ''
+    const id = ++this.session
+    let library: Library | undefined
+    try {
+      const target = demo ? undefined : addressFor(this.host, this.ip, this.account)
+      library = new Library(this.ctx, target?.host ?? '', target?.ip ?? '')
+      let owner = 'demo'
+      if (target) {
+        if (!library.api) throw new Error('无法建立群晖会话')
+        await library.api.login(target.account, password, otp)
+        if (this.session !== id) { library.close(); return }
+        const saved = await selectAddress(target, this.previous, this.localOwners(),
+          (step: string) => this.session === id ? this.ask(step) : Promise.resolve('cancel'))
+        if (this.session !== id || !saved) { library.close(); return }
+        this.remember(saved)
+        owner = saved.owner
+      }
+      const main = new Picks(this.ctx.filesDir)
+      this.book = demo && main.holdsPrivatePicks() ? new Picks(this.ctx.filesDir, true) : main
+      this.book.enter(owner)
+      this.selected = this.book.items()
+      this.supportsAlbums = albumCapable()
+      library.setOwner(owner)
+      this.queue = backupFor(this.ctx, library, owner, (view: TransferView) => {
+        if (this.session === id) this.transfer = view
+      })
+      this.checkTimer = setInterval(() => { if (id === this.session && this.foreground) this.queue?.check() }, 300000)
+      this.library = library
+      this.connected = true
+      this.team = false
+      this.tab = 0
+      this.reset()
+      this.incoming()
+      this.queue?.foreground(this.foreground)
+    } catch (e) {
+      library?.close()
+      if (this.session === id) this.loginError = (e as Error).message || '无法连接，请稍后重试'
+    } finally { this.signing = false }
+  }
+
+  private async requestLeave(): Promise<void> {
+    if (!this.library || this.decision) return
+    const id = this.session
+    if (!this.library.demo || this.selected.length) {
+      const choice = await this.ask(this.library.demo ? 'demo' : 'logout')
+      if (this.session !== id || choice !== 'clear') return
+    }
+    this.leave()
+  }
+
+  private leave(): void {
+    ++this.session
+    ++this.generation
+    clearInterval(this.checkTimer)
+    this.queue?.close()
+    this.queue = undefined
+    this.transfer = new TransferView()
+    this.catalog = []
+    this.filtered = []
+    this.search = false
+    const wasDemo = this.library?.demo
+    this.active = -1
+    this.connected = false
+    this.policyMode = ''
+    this.settings = false
+    this.selected = []
+    this.frames = []
+    this.single = []
+    this.loading = false
+    this.more = false
+    this.error = ''
+    if (!wasDemo || this.openPick.startsWith('d')) this.openPick = ''
+    this.library?.close()
+    this.library = undefined
+    this.book?.clear()
+    if (!wasDemo) {
+      forgetBackup(this.ctx.filesDir)
+      discard(this.ctx.filesDir + '/highlights.json')
+      discard(this.ctx.filesDir + '/highlights.json.tmp')
+      this.account = ''
+      this.previous = undefined
+      discard(this.ctx.filesDir + '/address.json')
+      discard(this.ctx.filesDir + '/address.json.tmp')
+    }
+  }
+
+  private async load(): Promise<void> {
+    if (this.loading || !this.more || !this.library || this.tab >= 2) return
+    const id = this.generation
+    this.loading = true
+    this.error = ''
+    try {
+      const page = this.periods.length ? await this.library.dates(this.team, this.periods, this.cursor) :
+        await this.library.page(this.team, this.tab === 1, this.cursor)
+      if (id !== this.generation) return
+      const result = merge(this.frames, page.frames)
+      const stuck = page.count > 0 && page.frames.length > 0 && result.length === this.frames.length
+      this.more = page.more && !stuck
+      this.cursor += page.count
+      this.frames = result
+      if (this.tab === 0 && !this.narrowed) this.catalog = result
+      this.applySearch()
+      if (stuck) this.toast('群晖返回了重复页，已暂停翻页')
+    } catch (e) {
+      if (id === this.generation) this.error = (e as Error).message || '读取照片失败'
+    } finally { if (id === this.generation) this.loading = false }
+  }
+
+  private applySearch(): void {
+    this.filtered = browse(this.frames, this.query, this.tab === 1 ? 'video' : this.kind)
+  }
+
+  private hideSearch(): void {
+    this.search = false
+    this.kind = ''
+    this.query = ''
+    if (this.narrowed) this.reset()
+    else this.applySearch()
+  }
+
+  private requestDate(): void {
+    const ranges = dateQuery(this.query)
+    if (!ranges.length) { this.applySearch(); return }
+    this.periods = ranges
+    this.narrowed = true
+    this.reset(true)
+  }
+
+  private reset(preserveSearch: boolean = false): void {
+    if (!preserveSearch) {
+      this.search = false
+      this.query = ''
+      this.periods = []
+      this.kind = ''
+      this.narrowed = false
+    }
+    this.filtered = []
+    this.generation++
+    this.cursor = 0
+    this.frames = []
+    this.error = ''
+    this.loading = false
+    this.more = true
+    if (this.tab < 2) this.load()
+  }
+
+  private changeTab(value: number): void {
+    if (value === this.tab) return
+    this.tab = value
+    this.reset()
+  }
+
+  private dismiss(): void {
+    this.active = -1
+    this.single = []
+  }
+
+  private incoming(): void {
+    if (!this.connected || !this.openPick || this.decision) return
+    this.policyMode = ''
+    if (this.openPick === 'memories') {
+      this.openPick = ''
+      this.settings = false
+      this.dismiss()
+      this.changeTab(2)
+      return
+    }
+    if (this.library?.demo && !this.openPick.startsWith('d')) {
+      this.requestLeave()
+      return
+    }
+    const key = this.openPick
+    this.openPick = ''
+    const selected = this.selected.find((p: Selection) => p.key === key)
+    if (selected) this.openSelection(selected)
+    else this.toast('此精选已移除或属于其他账号')
+  }
+
+  private async openSelection(p: Selection): Promise<void> {
+    const library = this.library
+    if (!library) return
+    const id = this.session
+    this.settings = false
+    this.dismiss()
+    this.changeTab(2)
+    try {
+      const result = await library.page(p.team, false, 0, p.id)
+      if (id !== this.session || this.tab !== 2) return
+      if (result.frames.length !== 1 || result.frames[0].key() !== p.key ||
+          (!p.sample && result.frames[0].stamp !== p.stamp)) {
+        this.toast('原片已移动、更新或无权访问')
+        return
+      }
+      this.single = result.frames
+      this.active = 0
+    } catch (e) { if (id === this.session) this.toast((e as Error).message) }
+  }
+
+  private async toggle(f: Frame, quiet: boolean = false): Promise<void> {
+    if (!this.library || !this.book || this.choosing || this.library.demo !== (f.sample > 0)) {
+      if (quiet) throw new Error('请稍后重试')
+      return
+    }
+    if (quiet && this.selected.some((p: Selection) => p.key === f.key())) return
+    this.choosing = true
+    const id = this.session
+    try {
+      await this.book.toggle(f, this.library)
+      if (id !== this.session) return
+      this.selected = this.book.items()
+      if (!quiet) this.toast(this.selected.some((p: Selection) => p.key === f.key()) ? '已加入桌面精选' : '已移出桌面精选')
+    } catch (e) {
+      if (quiet) throw new Error('添加失败')
+      if (this.session === id) this.toast((e as Error).message || '更新桌面精选失败')
+    }
+    finally { this.choosing = false }
+  }
+
+  private remove(p: Selection): void {
+    if (!this.book) return
+    try {
+      this.book.remove(p.key)
+      this.selected = this.book.items()
+      this.toast('已移出精选，原片未改动')
+    } catch (_) { this.toast('移除失败，请重试') }
+  }
+
+  @Builder
+  action(icon: Resource, label: string, run: () => void) {
+    Button({type: ButtonType.Circle}) {
+      Image(icon).width(20).height(20)
+    }.width(40).height(40).accessibilityText(label).backgroundColor('#E6ECE6').onClick(run)
+  }
+
+  private folded(): boolean { return this.hinge.left > 0 || this.hinge.top > 0 }
+
+  private rail(): number {
+    return this.folded() ? 0 : navigationSize(this.widthVp, this.heightVp)
+  }
+
+  private headerWidth(): number { return this.hinge.left || this.widthVp - this.rail() }
+  private headerHeight(): number { return this.hinge.top || this.heightVp }
+
+  @Builder
+  navigation(value: number, title: string, icon: Resource) {
+    Flex({direction: this.rail() > 80 ? FlexDirection.Row : FlexDirection.Column,
+      justifyContent: this.rail() > 80 ? FlexAlign.Start : FlexAlign.Center, alignItems: ItemAlign.Center}) {
+      Image(icon).width(22).height(22).opacity(this.tab === value ? 1 : 0.68)
+        .margin({left: this.rail() > 80 ? 17 : 0, right: this.rail() > 80 ? 13 : 0, bottom: this.rail() > 80 ? 0 : 4})
+      Text(title).fontSize(this.rail() > 80 ? 16 : 12).fontWeight(this.tab === value ? FontWeight.Bold : FontWeight.Regular)
+        .fontColor(this.tab === value ? '#1A6157' : '#647873')
+    }.width(this.rail() > 0 ? '100%' : '25%').height(this.rail() > 80 ? 51 : 58)
+      .borderRadius(17).backgroundColor(this.tab === value && this.rail() ? '#DCECE4' : Color.Transparent)
+      .accessibilityText(title).onClick(() => this.changeTab(value))
+  }
+
+  @Builder
+  destinations() {
+    this.navigation(0, '照片', $r('app.media.ic_grid'))
+    this.navigation(1, '视频', $r('app.media.nav_film'))
+    this.navigation(2, '回忆', $r('app.media.ic_history'))
+    this.navigation(3, '备份', $r('app.media.ic_upload'))
+  }
+
+  @Builder
+  side() {
+    Column({space: 8}) {
+      if (this.heightVp >= 465) {
+        Row({space: 10}) {
+          Image($r('app.media.logo')).width(34).height(34)
+          if (this.rail() > 80) { Text('映日').fontWeight(FontWeight.Bold).fontColor('#184B41').letterSpacing(2).fontSize(22) }
+        }.margin({top: 12, bottom: 20})
+      }
+      this.destinations()
+      Blank()
+      if (this.rail() > 80 && this.heightVp > 495) {
+        Text(this.library?.demo ? '离线演示' : this.transfer.automatic ? '自动备份已开启' : '已连接群晖')
+          .fontSize(12).fontColor('#62796E').padding(10)
+      }
+    }.padding({top: 15, left: 8, right: 8, bottom: 14}).width(this.rail()).height('100%').flexShrink(0).backgroundColor('#EEF2EC')
+  }
+
+  @Builder
+  chip(name: string, key: string) {
+    Button(name).padding({left: this.headerWidth() < 360 ? 9 : 13, right: this.headerWidth() < 360 ? 9 : 13})
+      .fontSize(13).fontColor(this.kind === key ? '#FFFFFF' : '#386359').height(32)
+      .backgroundColor(this.kind === key ? '#1A6255' : '#E5EEE7').onClick(() => {
+        this.kind = key
+        this.applySearch()
+      })
+  }
+
+  private inlineSearch(): boolean {
+    return this.headerWidth() >= 640 && this.headerHeight() < 540
+  }
+
+  @Builder
+  searchBox() {
+    Column({space: 8}) {
+      Flex({direction: this.inlineSearch() ? FlexDirection.Row : FlexDirection.Column, alignItems: ItemAlign.Start}) {
+        Row({space: 6}) {
+          TextInput({text: this.query, placeholder: '文件名或日期，如 2025-08'})
+            .height(42).layoutWeight(1).fontSize(14).backgroundColor('#EAF0EA').caretColor('#206052')
+            .fontColor('#194139').placeholderColor('#7B8B85').enterKeyType(EnterKeyType.Search)
+            .onChange((text: string) => {
+              this.query = text
+              if (this.narrowed) { this.periods = []; this.narrowed = false; this.reset(true) }
+              this.applySearch()
+            }).onSubmit(() => this.requestDate())
+          if (dateQuery(this.query).length > 0 && !this.narrowed) {
+            Button('查日期').height(39).fontSize(13).backgroundColor('#236657').onClick(() => this.requestDate())
+          }
+        }.width(this.tab === 0 && this.inlineSearch() ? '50%' : '100%').flexShrink(0)
+        if (this.tab === 0) {
+          Scroll() {
+            Row({space: 7}) {
+              this.chip('全部', '')
+              this.chip('照片', 'photo')
+              this.chip('动态', 'live')
+              this.chip('视频', 'video')
+              this.chip('DJI', 'dji')
+            }
+          }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start)
+            .width(this.inlineSearch() ? '50%' : '100%').flexShrink(0)
+            .padding({top: this.inlineSearch() ? 5 : 8, left: this.inlineSearch() ? 12 : 0})
+        }
+      }.width('100%').height(this.tab === 0 && !this.inlineSearch() ? 82 : 42)
+      Text((this.narrowed ? '日期范围内' : '已加载 ' + this.frames.length + ' 项') +
+        '   ·   匹配 ' + this.filtered.length + ' 项' + (this.more ? '   ·   到底部可继续查找' : ''))
+        .fontColor('#677E75').fontSize(12).width('100%')
+    }.padding({left: 16, right: 16, top: 5, bottom: 4}).width('100%')
+  }
+
+  @Builder
+  topArea() {
+    Row({space: 8}) {
+      Column({space: 4}) {
+        Text(this.tab === 0 ? '照片' : this.tab === 1 ? '视频' : this.tab === 2 ? '回忆' : '手机备份')
+          .fontColor('#173834').fontSize(this.headerHeight() < 480 ? 22 : 28).fontWeight(FontWeight.Bold)
+        if (this.library?.demo || this.tab === 3) {
+          Text(this.library?.demo ? '离线演示   /   映日' : '仅备份到个人空间').fontColor('#637B74').fontSize(13)
+        } else {
+          Row({space: 5}) {
+            Text(this.team ? '共享空间' : '个人空间').fontSize(14).fontColor('#23695B')
+            Image($r('app.media.ic_down')).width(14).fillColor('#23695B')
+          }.height(23).onClick(() => {
+            this.team = !this.team
+            this.catalog = []
+            this.reset()
+          })
+        }
+      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+      if (this.tab !== 3 && this.headerWidth() >= 480 &&
+        (this.transfer.phase === 'running' || this.transfer.phase === 'failed' || this.transfer.phase === 'paused')) {
+        Button(this.transfer.phase === 'running' ? '备份中' : this.transfer.phase === 'paused' ? '已暂停' : '备份需重试')
+          .backgroundColor('#EAE9D7').fontColor('#785B30').fontSize(13).onClick(() => this.changeTab(3))
+      }
+      if (this.tab < 2) {
+        if (this.search) { this.action($r('app.media.nav_close'), '收起搜索', () => this.hideSearch()) }
+        else { this.action($r('app.media.ic_search'), '搜索与筛选', () => { this.search = true }) }
+      }
+      if (this.tab < 2 && !this.library?.demo) {
+        this.action($r('app.media.nav_reload'), '刷新', () => this.reset(this.search))
+      }
+      this.action($r('app.media.ic_settings'), '连接设置', () => { this.settings = true })
+    }.width('100%').padding({left: 19, right: 16, top: this.headerHeight() < 480 ? 5 : 16, bottom: 8})
+  }
+
+  @Builder
+  bottomBar() {
+    Divider().color('#E3E8E2').strokeWidth(1)
+    Row() { this.destinations() }.width('100%').height(60).backgroundColor('#FFFFFF')
+  }
+
+  private coverHeight(): number {
+    const search = this.search ? (this.tab === 1 || this.inlineSearch() ? 77 : 117) : 0
+    return this.headerHeight() - (this.headerHeight() < 480 ? 140 : 170) - search
+  }
+
+  // When the device is resting on its hinge, keep filters and navigation on
+  // the first panel. The list on the second panel can scroll independently.
+  @Builder
+  foldHeader() {
+    Column() {
+      Scroll() {
+        Column() {
+          this.topArea()
+          if (this.search) { this.searchBox() }
+          if (this.coverHeight() >= 92) {
+            if (this.tab < 2 && this.filtered.length) {
+              ForEach([this.filtered[0]], (f: Frame) => {
+                Column() {
+                  MemoryCover({library: this.library, frame: f})
+                }.width('100%').height(this.coverHeight()).borderRadius(18).clip(true)
+                  .accessibilityText('打开首项 ' + f.name).onClick(() => { this.active = 0 })
+              }, (f: Frame) => f.key() + ':' + f.cache)
+            } else {
+              Image(this.hinge.left ? $rawfile('scene3.jpg') : $rawfile('scene1.jpg'))
+                .objectFit(ImageFit.Cover).width('100%').height(this.coverHeight()).borderRadius(18)
+            }
+          }
+        }.width('100%')
+      }.width('100%').layoutWeight(1).align(Alignment.Top).padding({left: 12, right: 12})
+      this.bottomBar()
+    }.width(this.hinge.left || '100%').height(this.hinge.top || '100%').flexShrink(0)
+      .margin({right: this.hinge.right - this.hinge.left, bottom: this.hinge.bottom - this.hinge.top})
+  }
+
+  @Builder
+  gallery() {
+    Flex({direction: this.hinge.top ? FlexDirection.Column : FlexDirection.Row}) {
+      if (this.folded()) { this.foldHeader() }
+      else if (this.rail()) { this.side() }
+      Column() {
+        if (!this.folded()) {
+          this.topArea()
+          if (this.search) { this.searchBox() }
+        }
+        Column() {
+          if (this.tab === 3) {
+            BackupPane({queue: this.queue, albumsEnabled: this.supportsAlbums, state: this.transfer,
+              targetHost: this.host, targetUser: this.account, demo: this.library?.demo ?? false})
+          } else if (this.tab === 2) {
+            Desk({library: this.library!, frames: this.catalog, team: this.team, isolated: this.book?.isolated ?? false,
+              picks: this.selected, pathFor: (p: Selection) => this.book?.pathFor(p) ?? '',
+              open: (p: Selection) => this.openSelection(p), remove: (p: Selection) => this.remove(p),
+              openFrame: (f: Frame) => { this.single = [f]; this.active = 0 },
+              onToggle: (f: Frame, quiet?: boolean) => this.toggle(f, quiet ?? false) })
+          } else {
+            ForEach([this.generation], (n: number) => {
+              Timeline({ library: this.library!, frames: this.filtered, clips: this.tab === 1, more: this.more, loading: this.loading,
+                search: this.search, error: this.error, empty: this.search ? '没有匹配项，试试其他关键词' :
+                  this.tab === 1 ? '这个空间还没有视频' : '这个空间还没有照片或视频',
+                onOpen: (i: number) => { this.active = i }, onMore: () => this.load() })
+            }, (n: number) => String(n))
+          }
+        }.layoutWeight(1).width('100%')
+        if (!this.folded() && !this.rail()) { this.bottomBar() }
+      }.flexGrow(1).flexBasis(0).width(this.hinge.top ? '100%' : undefined)
+        .height(this.hinge.top ? undefined : '100%')
+    }.width('100%').height('100%').backgroundColor('#F8F8F4')
+  }
+
+  @Builder
+  accountPane() {
+    Column({space: 15}) {
+      if (!this.folded() && this.widthVp >= 700 && this.heightVp >= 540) {
+        Image($rawfile('scene1.jpg')).width('100%').aspectRatio(2.15).objectFit(ImageFit.Cover).borderRadius(20)
+      }
+      Row({space: 15}) {
+        Image($r('app.media.logo')).width(52).height(52).borderRadius(14)
+        Column({space: 5}) {
+          Text(this.library?.demo ? '离线演示' : this.account).fontSize(18).fontWeight(FontWeight.Medium)
+            .fontColor('#163C37').maxLines(2).textOverflow({overflow: TextOverflow.Ellipsis})
+          Text(this.library?.demo ? '未连接群晖' : this.host).fontSize(13).fontColor('#61756E')
+            .maxLines(3).textOverflow({overflow: TextOverflow.Ellipsis})
+        }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+      }.padding(17).width('100%').borderRadius(20).backgroundColor('#FFFFFF')
+      if (!this.library?.demo) {
+        Row({space: 9}) {
+          ForEach(['个人空间', '共享空间'], (name: string, i: number) => {
+            Button(name).layoutWeight(1).height(46)
+              .backgroundColor(this.team === (i === 1) ? '#175D54' : '#E3ECE7')
+              .fontColor(this.team === (i === 1) ? Color.White : '#175D54').fontSize(15)
+              .onClick(() => { this.catalog = []; this.team = i === 1; this.tab = 0; this.settings = false; this.reset() })
+          })
+        }.width('100%')
+      }
+    }.width('100%')
+  }
+
+  @Builder
+  note(title: string, body: string) {
+    Column({space: 6}) {
+      Text(title).fontColor('#183A35').fontSize(16).fontWeight(FontWeight.Bold)
+      Text(body).fontColor('#526760').fontSize(14).lineHeight(22)
+    }.alignItems(HorizontalAlign.Start).width('100%')
+  }
+
+  @Builder
+  privacyPane() {
+    Column({space: 16}) {
+      Button('查看隐私政策').fontSize(16).height(48).width('100%')
+        .backgroundColor('#E3EAE4').fontColor('#185D54').onClick(() => { this.policyMode = 'view' })
+      this.note('浏览与备份', '浏览只读，确认备份后才会写入个人空间。不会删除或覆盖原件。浏览缓存最多 120 MB，密码与登录会话仅在内存中使用。')
+      if (!this.library?.demo) {
+        this.note('手选备份记录', '本机仅保留最近一次确认的清单，包含文件名、大小、核对标识、结果和目标路径。不会保存图库临时授权。')
+      }
+      this.note('桌面精选', '单独保留最多 24 张预览。退出登录或切换账号会清除精选，并清空桌面卡片。')
+      this.note(this.library?.demo ? '退出演示' : '撤回同意与退出登录', this.library?.demo ?
+        '退出后可连接群晖。演示不会上传文件。' : '确认退出即撤回本次联网同意，并清除本机备份清单和进度、视频标记和桌面精选。下次登录可重新选择。正在发送的文件可能已写入群晖。')
+      Button(this.library?.demo ? '退出演示，连接群晖' : '退出登录并清除本机记录')
+        .backgroundColor('#E3EAE4').fontColor('#265C53').width('100%').height(50).fontSize(15)
+        .onClick(() => this.requestLeave())
+      Text('映日   0.3.0').fontSize(12).fontColor('#657D76')
+    }.width('100%')
+  }
+
+  @Builder
+  settingsTitle() {
+    Row({space: 14}) {
+      this.action($r('app.media.nav_back'), '返回', () => { this.settings = false })
+      Text('连接与隐私').fontColor('#183A35').fontWeight(FontWeight.Bold).fontSize(23)
+    }.width('100%')
+  }
+
+  @Builder
+  options() {
+    if (this.folded()) {
+      Flex({direction: this.hinge.top ? FlexDirection.Column : FlexDirection.Row}) {
+        Scroll() {
+          Column({space: 18}) {
+            this.settingsTitle()
+            this.accountPane()
+          }.padding(18).width('100%')
+        }.width(this.hinge.left || '100%').height(this.hinge.top || '100%').flexShrink(0)
+          .margin({right: this.hinge.right - this.hinge.left, bottom: this.hinge.bottom - this.hinge.top})
+        Scroll() {
+          Column() { this.privacyPane() }.padding(18).width('100%')
+        }.flexGrow(1).flexBasis(0).width(this.hinge.top ? '100%' : undefined)
+          .height(this.hinge.top ? undefined : '100%')
+      }.width('100%').height('100%').backgroundColor('#F5F5EF')
+    } else {
+      this.flatOptions()
+    }
+  }
+
+  @Builder
+  flatOptions() {
+    Scroll() {
+      Column({space: 20}) {
+        this.settingsTitle()
+        Flex({direction: this.widthVp >= 700 ? FlexDirection.Row : FlexDirection.Column, alignItems: ItemAlign.Start}) {
+          Column() { this.accountPane() }.width(this.widthVp >= 700 ? '42%' : '100%').flexShrink(0)
+          Column() { this.privacyPane() }.width(this.widthVp >= 700 ? '58%' : '100%').flexShrink(0)
+            .padding({left: this.widthVp >= 700 ? 32 : 0, top: this.widthVp >= 700 ? 0 : 20})
+        }.width('100%')
+      }.padding(this.widthVp >= 700 ? 32 : 18).width('100%').constraintSize({maxWidth: 1060})
+    }.width('100%').height('100%').align(Alignment.Top).backgroundColor('#F5F5EF')
+  }
+
+  build() {
+    Stack() {
+      if (this.decision) {
+        ConfirmConnection({step: this.decision, fromIp: this.previous?.ip ?? '', toIp: this.ip.trim(),
+          answer: (choice: string) => this.answer(choice)})
+      } else if (!this.connected) {
+        Connect({policyMode: $policyMode, hinge: this.hinge, host: $host, ip: $ip, account: $account, error: this.loginError, busy: this.signing,
+          layout: loginLayout(this.widthVp, this.heightVp, this.hinge),
+          fromCard: !!this.openPick, onSignIn: (pass: string, code: string, demo: boolean) => this.connect(pass, code, demo)})
+      } else {
+        this.gallery()
+        if (this.settings) { this.options() }
+        if (this.policyMode === 'view') {
+          PrivacySheet({hinge: this.hinge, onAnswer: () => { this.policyMode = '' }})
+        }
+        if (this.active >= 0) {
+          Viewer({library: this.library!, frames: this.single.length ? this.single : this.filtered,
+            initial: this.active, picks: this.selected, canLoad: this.tab < 2 && this.more && !this.search,
+            hinge: this.hinge, screenHeight: this.heightVp, screenWidth: this.widthVp,
+            continuous: this.tab === 1, onClose: () => this.dismiss(), onNextPage: () => this.load(),
+            onToggle: (f: Frame) => this.toggle(f)})
+        }
+      }
+    }.width('100%').height('100%').onAreaChange((_: Area, a: Area) => this.resize(a))
+  }
+}
