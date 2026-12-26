@@ -36,7 +36,7 @@ struct Card {
         }
       } else {
         Column({space: 8}) {
-          Image($r('app.media.logo')).width(42).height(42)
+          Image($r('app.media.logo')).width(42).height(42).borderRadius(11)
           Text(this.title).fontSize(15).fontWeight(FontWeight.Bold).fontColor('#153F40')
           Text(this.hint).fontSize(12).fontColor('#526B66').textAlign(TextAlign.Center)
         }.width('100%').height('100%').padding(10).justifyContent(FlexAlign.Center)

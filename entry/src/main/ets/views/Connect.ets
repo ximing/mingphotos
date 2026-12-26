@@ -127,7 +127,7 @@ export struct Connect {
           if (this.layout.banner) { this.artwork() }
           Row({space: 12}) {
             if (this.layout.paired && !this.layout.top) {
-              Image($r('app.media.logo')).width(34).height(34).borderRadius(10)
+              Image($r('app.media.logo')).width(34).height(34).borderRadius(9).borderRadius(10)
             }
             Text(this.fromCard ? '登录后查看精选原片' : '连接群晖相册')
               .fontSize(this.layout.spacious ? 30 : this.layout.compact ? 22 : 24)

@@ -50,7 +50,19 @@ try {
   const resources = join(root,'AppScope/resources/base')
   const labels = JSON.parse(readFileSync(join(resources,'element/string.json')))
   assert.equal(labels.string.find(s=>s.name==='app_name')?.value,'映日')
-  assert.deepEqual(read(hap,'resources/base/media/logo.svg'),readFileSync(join(resources,'media/logo.svg')))
+  const home = inside.module.abilities.find(a=>a.name===inside.module.mainElement)
+  assert.equal(home.icon,inside.app.icon)
+  assert.equal(home.startWindowIcon,inside.app.icon)
+  const sourceIcon = readFileSync(join(resources,'media/logo.png'))
+  const packagedIcon = read(hap,'resources/base/media/logo.png')
+  // DevEco can downsample and re-encode the PNG at packaging time.
+  for (const png of [sourceIcon,packagedIcon]) {
+    assert.equal(png.subarray(0,8).toString('hex'),'89504e470d0a1a0a')
+    const width = png.readUInt32BE(16)
+    assert.equal(width,png.readUInt32BE(20))
+    assert.ok(width>=216)
+  }
+  assert.equal(sourceIcon[25],2,'桌面图标源文件需为不透明 RGB PNG')
   for(const name of [...names(file), ...names(hap)]) {
     assert(!/\.(p7b|p12|key|cer|pem|csr|map)$|(^|\/)\.env(\.|$)/i.test(name),'包中含有需复查的文件 '+name)
   }

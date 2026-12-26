@@ -11,6 +11,6 @@ const frames=sampleFrames(new Date()).map(f=>({
 }))
 let page=readFileSync('preview/index.html','utf8')
 page=page.replace('/*FRAMES*/[]',()=>JSON.stringify(frames))
-page=page.replaceAll('LOGO_DATA',enc('AppScope/resources/base/media/logo.svg','image/svg+xml'))
+page=page.replaceAll('LOGO_DATA',enc('AppScope/resources/base/media/logo.png','image/png'))
 mkdirSync('release',{recursive:true})
 writeFileSync('release/映日-离线预览.html',page)

@@ -456,7 +456,7 @@ struct Index {
     Column({space: 8}) {
       if (this.heightVp >= 465) {
         Row({space: 10}) {
-          Image($r('app.media.logo')).width(34).height(34)
+          Image($r('app.media.logo')).width(34).height(34).borderRadius(9)
           if (this.rail() > 80) { Text('映日').fontWeight(FontWeight.Bold).fontColor('#184B41').letterSpacing(2).fontSize(22) }
         }.margin({top: 12, bottom: 20})
       }
