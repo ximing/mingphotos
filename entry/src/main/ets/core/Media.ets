@@ -304,6 +304,7 @@ export class Library {
   private sampleAlbum(id: number): Frame[] {
     if (id === 1) return this.sample.slice(0, 3)
     if (id === 2) return this.sample.slice(3)
+    if (id === 4) return this.sample.slice(4)
     return id === 3 ? this.sample.slice() : []
   }
 
@@ -311,13 +312,16 @@ export class Library {
     if (this.api) return this.api.albums(shared, offset)
     const page = new AlbumPage()
     if (offset) return page
-    for (const id of shared ? [1, 2] : [3]) {
+    for (const id of shared ? [1, 2] : [3, 4]) {
       const album = new PhotoAlbum()
       const frames = this.sampleAlbum(id)
       album.id = id
-      album.name = ['海边假日', '林间漫步', '一年四季'][id - 1]
+      album.received = shared
+      album.shared = shared || id === 4
+      album.sharedBy = shared ? (id === 1 ? '小夏' : '阿远') : ''
+      album.name = ['海边假日', '林间漫步', '一年四季', '日落时分'][id - 1]
       album.count = frames.length
-      album.cover = frames[frames.length - 1]
+      album.cover = id === 4 ? frames[0] : frames[frames.length - 1]
       page.albums.push(album)
     }
     page.count = page.albums.length

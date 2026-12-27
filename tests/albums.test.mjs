@@ -160,3 +160,52 @@ test('rejects an unsafe sharing header, propagates expiration during metadata lo
   await assert.rejects(photos.albumItems(2,0,true),SessionExpiredError)
   assert.equal(calls.length,3)
 })
+
+test('received album labels use only the owner, never invited members, raw IDs or access data', async () => {
+  const {photos,calls} = await session([list([
+    {id:8, item_count:47, passphrase:'secret8', additional:{sharing_info:{
+      owner:{id:1001,name:'  小夏\n 林  '}, permission:[{name:'member9'}], sharing_link:'private-url'}}},
+    {id:10, sharing_info:{owner:{name:'阿远'}}},
+    {id:12, owner_user_id:1002, additional:{sharing_info:{owner:{name:'  '}}}},
+    {id:13, additional:{sharing_info:{owner:{name:1004}}}},
+    {id:16, additional:{sharing_info:{is_expired:true}}}
+  ])])
+  const {albums} = await photos.albums(true,0)
+  assert.deepEqual(JSON.parse(calls[0].additional), ['thumbnail','sharing_info'])
+  assert.equal(calls.length,1)
+  assert.equal(albums[0].subtitle(),'47 项 · 来自 小夏 林')
+  assert.deepEqual(albums.map(a=>a.sharingLabel()),
+    ['来自 小夏 林','来自 阿远','共享给我','共享给我','共享已过期'])
+  assert.ok(albums.every(a=>a.received && a.shared))
+  assert.doesNotMatch(JSON.stringify(albums),/private-url|secret8|member9|100[124]/)
+})
+
+test('own album sharing state stays separate from received access and covers private links', async () => {
+  const {photos,calls} = await session([list([
+    {id:1,item_count:0,shared:false,passphrase:'unused',additional:{sharing_info:{owner:{name:'self'},privacy_type:'private'}}},
+    {id:2,shared:true,additional:{sharing_info:{privacy_type:'private'}}},
+    {id:3,additional:{sharing_info:{privacy_type:'private',permission:[{name:'member'}]}}},
+    {id:4,additional:{sharing_info:{privacy_type:'public-view'}}},
+    {id:5,shared:true,additional:{sharing_info:{is_expired:true}}},
+    {id:6,passphrase:'alone'}
+  ]),list([])])
+  const {albums} = await photos.albums(false,0)
+  assert.deepEqual(albums.map(a=>a.sharingLabel()),['未共享','已共享','已共享','已共享','共享已过期','共享状态未知'])
+  assert.equal(albums[0].subtitle(),'0 项 · 未共享')
+  assert.ok(albums.every(a=>!a.received && !a.sharedBy))
+  assert.doesNotMatch(JSON.stringify(albums),/unused|alone|member|self/)
+  await photos.albumItems(2,0,albums[1].received)
+  assert.equal(calls[1].album_id,'2')
+  assert.equal(calls[1].passphrase,undefined)
+})
+
+test('legacy servers can omit sharing metadata without losing the album list or its scope', async()=>{
+  const {photos,calls} = await session([fail(101),list([{id:3,passphrase:'invite3'}]), fail(105)])
+  const {albums} = await photos.albums(true,72)
+  assert.equal(albums[0].sharingLabel(),'共享给我')
+  assert.equal(calls[1].additional,'["thumbnail"]')
+  assert.equal(calls[1].offset,'72')
+  assert.equal(calls[1].method,'list_shared_with_me_album')
+  await assert.rejects(photos.albums(false,0),/权限/)
+  assert.equal(calls.length,3)
+})

@@ -690,9 +690,9 @@ struct Index {
           .minFontSize(16).maxFontSize(this.headerHeight() < 480 ? 22 : 28)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         if (this.tab === ALBUMS) {
-          Text(this.album.id ? (this.album.count >= 0 ? this.album.count + ' 项' : '相册内容') :
-            this.library?.demo ? '离线演示   /   映日' : '群晖相册')
+          Text(this.album.id ? this.album.subtitle() : this.library?.demo ? '离线演示   /   映日' : '群晖相册')
             .fontColor($r('app.color.text_muted')).fontSize(13)
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         } else if (this.library?.demo || this.tab === 3) {
           Text(this.library?.demo ? '离线演示   /   映日' : '仅备份到个人空间')
             .fontColor($r('app.color.text_muted')).fontSize(13)

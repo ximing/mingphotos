@@ -10,7 +10,14 @@ export interface PhotoRow {
   filesize?: number
   additional?: PhotoDetails
 }
-interface SharingInfo { passphrase?: string }
+interface AlbumOwner { name?: string }
+interface SharingInfo {
+  owner?: AlbumOwner
+  passphrase?: string
+  privacy_type?: string
+  permission?: Object[]
+  is_expired?: boolean
+}
 interface PhotoDetails {
   sharing_info?: SharingInfo
   thumbnail?: Thumbnail
@@ -31,6 +38,7 @@ interface VideoInfo { duration?: number; duration_ms?: number }
 // from both spaces. Never infer the item namespace from the active timeline.
 interface AlbumRow {
   id: number
+  shared?: boolean
   passphrase?: string
   sharing_info?: SharingInfo
   name?: string
@@ -55,12 +63,35 @@ function invitationCode(row: AlbumRow): string {
   return value
 }
 
+function sharingState(row: AlbumRow, info?: SharingInfo): boolean | undefined {
+  if (typeof row.shared === 'boolean') return row.shared
+  // A private link may still have invited members. Neither a passphrase nor
+  // a link alone establishes that the owner has enabled sharing.
+  if (info?.privacy_type === 'public-view' || info?.privacy_type === 'public-download' ||
+    (Array.isArray(info?.permission) && info.permission.length > 0)) return true
+  return undefined
+}
+
 export class PhotoAlbum {
   received: boolean = false
+  shared?: boolean
+  sharedBy: string = ''
+  expired: boolean = false
   id: number = 0
   name: string = ''
   count: number = -1
   cover?: Frame
+
+  sharingLabel(): string {
+    if (this.expired) return '共享已过期'
+    if (this.received) return this.sharedBy ? '来自 ' + this.sharedBy : '共享给我'
+    if (this.shared === undefined) return '共享状态未知'
+    return this.shared ? '已共享' : '未共享'
+  }
+
+  subtitle(): string {
+    return (this.count >= 0 ? this.count + ' 项 · ' : '') + this.sharingLabel()
+  }
 }
 
 export class AlbumPage {
@@ -360,13 +391,19 @@ export class Photos {
   async albums(shared: boolean, offset: number): Promise<AlbumPage> {
     const args: Record<string, string> = {
       api: 'SYNO.Foto.Browse.Album', version: '2', method: 'list',
-      offset: String(offset), limit: String(PAGE_SIZE), additional: '["thumbnail"]'
+      offset: String(offset), limit: String(PAGE_SIZE), additional: '["thumbnail","sharing_info"]'
     }
     if (shared) {
       args['api'] = 'SYNO.Foto.Sharing.Misc'
       args['method'] = 'list_shared_with_me_album'
     }
-    const rows: AlbumRow[] = this.albumRows(await this.wire.post(this.url, this.headers(), form(args)))
+    let reply = await this.wire.post(this.url, this.headers(), form(args))
+    if (!reply.success && [101, 120].includes(reply.error?.code ?? 0)) {
+      // Preserve album browsing on servers that reject extra sharing metadata.
+      args['additional'] = '["thumbnail"]'
+      reply = await this.wire.post(this.url, this.headers(), form(args))
+    }
+    const rows: AlbumRow[] = this.albumRows(reply)
     const page = new AlbumPage()
     page.count = rows.length
     page.more = rows.length >= PAGE_SIZE
@@ -374,7 +411,12 @@ export class Photos {
       if (!row || !Number.isSafeInteger(row.id) || row.id <= 0) continue
       const album = new PhotoAlbum()
       album.id = row.id
+      const info = row.additional?.sharing_info ?? row.sharing_info
       album.received = shared
+      album.shared = shared || sharingState(row, info)
+      album.expired = album.shared === true && info?.is_expired === true
+      const sender = info?.owner?.name
+      if (shared && typeof sender === 'string') album.sharedBy = sender.trim().replace(/\s+/g, ' ')
       album.name = typeof row.name === 'string' && row.name.trim() ? row.name.trim() : '相册 ' + row.id
       const count = row.item_count ?? -1
       if (Number.isSafeInteger(count) && count >= 0) album.count = count

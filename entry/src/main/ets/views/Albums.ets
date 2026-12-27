@@ -86,7 +86,18 @@ export struct Albums {
       Column({ space: 6 }) {
         Text(album.name).fontSize(17).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary'))
           .maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-        Text(album.count >= 0 ? album.count + ' 项' : '查看相册').fontSize(13).fontColor($r('app.color.text_muted'))
+        Row({ space: 5 }) {
+          if (album.count >= 0) {
+            Text(album.count + ' 项').fontSize(13).fontColor($r('app.color.text_muted')).maxLines(1)
+            Text('·').fontSize(13).fontColor($r('app.color.text_muted'))
+          }
+          if (album.shared) {
+            SymbolGlyph($r('sys.symbol.person_2')).fontSize('14vp').fontColor([$r('app.color.brand_text')])
+          }
+          Text(album.sharingLabel()).fontSize(13).layoutWeight(1)
+            .fontColor(album.shared ? $r('app.color.brand_text') : $r('app.color.text_muted'))
+            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        }.width('100%')
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       SymbolGlyph($r('sys.symbol.chevron_right')).fontSize('16vp').fontColor([$r('app.color.text_muted')])
     }.width('100%').padding({ top: 10, bottom: 10, left: 10, right: 16 }).borderRadius(18)
