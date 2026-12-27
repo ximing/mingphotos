@@ -196,11 +196,12 @@ function addedDay(ms: number): string {
   return when.getFullYear() + '年' + (when.getMonth() + 1) + '月' + when.getDate() + '日添加'
 }
 
-export function strips(frames: Frame[], columns: number = 3, recent: boolean = false): Strip[] {
+export function strips(frames: Frame[], columns: number = 3, recent: boolean = false, monthly: boolean = false): Strip[] {
   const rows: Strip[] = []
   let date = ''
   frames.forEach((frame: Frame, index: number) => {
-    const label = recent ? addedDay(frame.addedAt) : day(frame.stamp)
+    const capture = day(frame.stamp)
+    const label = recent ? addedDay(frame.addedAt) : monthly ? capture.replace(/\d+日$/, '') : capture
     if (label !== date || rows[rows.length - 1].cells.length >= columns) {
       const row = new Strip()
       row.first = index

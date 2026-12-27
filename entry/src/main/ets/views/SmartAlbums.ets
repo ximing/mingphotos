@@ -2,7 +2,7 @@ import { Frame, isSessionExpired } from '../core/Library'
 import { Library } from '../core/Media'
 import { SmartGroup, SmartView, smartTitle } from '../core/Smart'
 import type { SmartKind } from '../core/Smart'
-import { Feed, Thumb } from './Feed'
+import { Feed, Thumb, Mosaic } from './Feed'
 
 function symbolFor(kind: SmartKind): Resource {
   if (kind === 'recent') return $r('sys.symbol.calendar_badge_clock')
@@ -37,29 +37,11 @@ struct SmartTile {
     }
   }
 
-  @Builder
-  cell(frame: Frame) {
-    Stack() {
-      Thumb({ library: this.library, item: frame, compact: true, tile: true }).reuseId('smartTile')
-    }.height('100%').layoutWeight(1).clip(true)
-  }
-
-  @Builder
-  pair(offset: number) {
-    Row({ space: 1.5 }) {
-      this.cell(this.covers[offset])
-      if (this.covers.length > offset + 1) { this.cell(this.covers[offset + 1]) }
-    }.width('100%').layoutWeight(1)
-  }
-
   build() {
     Column({ space: this.compact ? 3 : 7 }) {
       Stack() {
         if (this.covers.length) {
-          Column({ space: 1.5 }) {
-            this.pair(0)
-            if (this.covers.length > 2) { this.pair(2) }
-          }.width('100%').height('100%')
+          Mosaic({ library: this.library, covers: this.covers })
         } else {
           SymbolGlyph(symbolFor(this.kind)).fontSize(this.compact ? '20vp' : '28vp')
             .fontColor([$r('app.color.brand_text')])

@@ -1,5 +1,6 @@
 import { sampleImage, samplePortrait } from '../core/Sample'
 import { Frame, duration, Strip, strips, galleryColumns } from '../core/Library'
+import { PhotoFolder } from '../core/Gallery'
 import { Library } from '../core/Media'
 import { RequestCanceledError } from '../core/Wire'
 import { videoColumns } from '../core/Layout'
@@ -206,12 +207,51 @@ export struct Thumb {
 }
 
 @Component
+export struct Mosaic {
+  library?: Library
+  @Prop covers: Frame[] = []
+
+  @Builder
+  cell(frame: Frame) {
+    Stack() {
+      Thumb({ library: this.library, item: frame, compact: true, tile: true }).reuseId('smartTile')
+    }.height('100%').layoutWeight(1).clip(true)
+  }
+
+  @Builder
+  pair(offset: number) {
+    Row({ space: 1.5 }) {
+      this.cell(this.covers[offset])
+      if (this.covers.length > offset + 1) { this.cell(this.covers[offset + 1]) }
+    }.width('100%').layoutWeight(1)
+  }
+
+  build() {
+    Column({ space: 1.5 }) {
+      if (this.covers.length) { this.pair(0) }
+      if (this.covers.length > 2) { this.pair(2) }
+    }.width('100%').height('100%')
+  }
+}
+
+class FolderLine {
+  folders: PhotoFolder[] = []
+  blanks: number[] = []
+  key(): string { return this.folders.map((f: PhotoFolder) => f.id).join('-') }
+}
+
+@Component
 export struct Timeline {
   library?: Library
   @Prop @Watch('reload') frames: Frame[] = []
   @Prop search: boolean = false
   clips: boolean = false
   recent: boolean = false
+  monthly: boolean = false
+  @Prop @Watch('reloadFolders') folders: PhotoFolder[] = []
+  onFolder: (folder: PhotoFolder) => void = () => {}
+  private folderColumns: number = 2
+  private directory: Feed<FolderLine> = new Feed<FolderLine>()
   @Prop more: boolean = false
   @Prop loading: boolean = false
   @Prop error: string = ''
@@ -227,16 +267,58 @@ export struct Timeline {
       this.ratio = 16 / 9
       this.columns = 1
     }
+    if (this.monthly) this.columns = 4
+    this.reloadFolders()
     this.reload()
   }
 
+  reloadFolders(): void {
+    const rows: FolderLine[] = []
+    for (let i = 0; i < this.folders.length; i += this.folderColumns) {
+      const row = new FolderLine()
+      row.folders = this.folders.slice(i, i + this.folderColumns)
+      for (let j = row.folders.length; j < this.folderColumns; j++) row.blanks.push(j)
+      rows.push(row)
+    }
+    this.directory.sync(rows, (line: FolderLine) => line.key() + ':' + line.blanks.length)
+  }
+
+  @Builder
+  folderCard(folder: PhotoFolder) {
+    Column({ space: 7 }) {
+      Stack() {
+        if (folder.covers.length) {
+          Mosaic({ library: this.library, covers: folder.covers })
+        } else {
+          SymbolGlyph($r('sys.symbol.folder_fill')).fontSize('48vp').fontColor([$r('app.color.brand_text')])
+        }
+      }.width('100%').aspectRatio(1).backgroundColor($r('app.color.bg_chip')).borderRadius(16).clip(true)
+      Row({ space: 6 }) {
+        SymbolGlyph($r('sys.symbol.folder_fill')).fontSize('15vp').fontColor([$r('app.color.brand_text')])
+        Text(folder.name).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary'))
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+      }.width('100%').padding({ left: 2, right: 2 })
+    }.layoutWeight(1).accessibilityGroup(true).accessibilityText('文件夹 ' + folder.name)
+      .onClick(() => this.onFolder(folder))
+  }
+
   reload(): void {
-    this.source.sync(strips(this.frames, this.columns, this.recent),
+    this.source.sync(strips(this.frames, this.columns, this.recent, this.monthly),
       (s: Strip) => this.columns + ':' + s.first + ':' + s.key())
   }
 
   build() {
     List() {
+      LazyForEach(this.directory, (line: FolderLine) => {
+        ListItem() {
+          Row({ space: 12 }) {
+            ForEach(line.folders, (folder: PhotoFolder) => {
+              this.folderCard(folder)
+            }, (folder: PhotoFolder) => String(folder.id))
+            ForEach(line.blanks, (slot: number) => { Blank().layoutWeight(1) }, (slot: number) => String(slot))
+          }.width('100%').padding({ top: 10, bottom: 9 })
+        }
+      }, (line: FolderLine) => 'dir-' + line.key() + ':' + line.blanks.length)
       LazyForEach(this.source, (strip: Strip) => {
         ListItem() {
           Column() {
@@ -275,27 +357,33 @@ export struct Timeline {
             Button(this.search ? '查找下一页' : '加载更多').fontSize(14)
               .fontColor($r('app.color.brand_text')).backgroundColor($r('app.color.bg_chip'))
               .onClick(() => this.onMore())
-          } else if (!this.frames.length) {
+          } else if (!this.frames.length && !this.folders.length) {
             SymbolGlyph($r('sys.symbol.picture')).fontSize('42vp').fontColor([$r('app.color.text_muted')])
             Text(this.empty).fontSize(15).fontColor($r('app.color.text_muted'))
           } else {
-            Text('共 ' + this.frames.length + ' 项').fontSize(12).fontColor($r('app.color.text_muted'))
+            Text(this.folders.length ? this.folders.length + ' 个文件夹 · ' + this.frames.length + ' 项媒体' : '共 ' + this.frames.length + ' 项').fontSize(12).fontColor($r('app.color.text_muted'))
           }
-        }.width('100%').padding({ top: this.frames.length ? 21 : 90, bottom: 24 })
+        }.width('100%').padding({ top: this.frames.length || this.folders.length ? 21 : 90, bottom: 24 })
       }
     }.padding({ left: 13, right: 13 }).width('100%').height('100%').cachedCount(2)
       .scrollBar(BarState.Off)
       .onAreaChange((_: Area, area: Area) => {
         const width = Number(area.width)
-        const next = this.clips ? videoColumns(width) : this.library?.demo ? 3 : galleryColumns(width)
-        if (!this.clips && this.library?.demo) this.ratio = width >= 620 ? 1.48 : 1
+        const dirs = Math.max(2, Math.min(6, Math.floor(width / 168)))
+        if (dirs !== this.folderColumns) {
+          this.folderColumns = dirs
+          this.reloadFolders()
+        }
+        const next = this.clips ? videoColumns(width) : this.monthly ? Math.max(4, Math.min(10, Math.floor(width / 100))) :
+          this.library?.demo ? 3 : galleryColumns(width)
+        if (!this.clips && !this.monthly && this.library?.demo) this.ratio = width >= 620 ? 1.48 : 1
         if (next !== this.columns) {
           this.columns = next
           this.reload()
         }
       })
       .onReachEnd(() => {
-        if (!this.search && this.more && this.frames.length && !this.loading && !this.error) this.onMore()
+        if (!this.search && this.more && (this.frames.length || this.folders.length) && !this.loading && !this.error) this.onMore()
       })
   }
 }

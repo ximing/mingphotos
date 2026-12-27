@@ -16,6 +16,9 @@ import type { Address } from '../core/Identity'
 import { Connect, ConfirmConnection, ReauthSheet } from '../views/Connect'
 import { Desk, MemoryCover } from '../views/Desk'
 import { Albums } from '../views/Albums'
+import { PhotoModes, Years } from '../views/Years'
+import { PhotoView, PhotoFolder } from '../core/Gallery'
+import type { PhotoMode } from '../core/Gallery'
 import { SmartGroups } from '../views/SmartAlbums'
 import { SmartView, SmartGroup } from '../core/Smart'
 import { Timeline } from '../views/Feed'
@@ -52,6 +55,11 @@ struct Index {
   @State private smartRevision: number = 0
   @State private albumRevision: number = 0
   @State private team: boolean = false
+  @State private photoView: PhotoView = new PhotoView()
+  @State private folders: PhotoFolder[] = []
+  private folderId: number = 0
+  private folderCursor: number = 0
+  private moreFolders: boolean = true
   @State private frames: Frame[] = []
   @State private catalog: Frame[] = []
   @State private filtered: Frame[] = []
@@ -154,6 +162,7 @@ struct Index {
     if (this.settings) { this.settings = false; return true }
     if (this.showHistory) { this.showHistory = false; return true }
     if (this.search) { this.hideSearch(); return true }
+    if (this.tab === 0 && this.photoView.parent) { this.backPhotos(); return true }
     if (this.tab === ALBUMS && (this.album.id || this.smart.kind)) { this.backAlbum(); return true }
     if (this.connected && this.tab !== 0) { this.changeTab(0); return true }
     return false
@@ -215,6 +224,8 @@ struct Index {
         this.load()
       } else if (retry === 'selection' && sel) {
         this.openSelection(sel)
+      } else if (retry === 'years' && this.tab === 0 && this.photoView.mode === 'year') {
+        this.reset()
       } else if (retry === 'smart' && this.tab === ALBUMS && this.smart.kind) {
         this.smartRevision++
       } else if (retry === 'albums' && this.tab === ALBUMS) {
@@ -346,6 +357,8 @@ struct Index {
     this.showHistory = false
     this.album = new PhotoAlbum()
     this.smart = new SmartView()
+    this.photoView = new PhotoView()
+    this.folders = []
     this.transfer = new TransferView()
     this.catalog = []
     this.filtered = []
@@ -385,7 +398,35 @@ struct Index {
   }
 
   private showingItems(): boolean {
-    return this.tab < 2 || (this.tab === ALBUMS && (this.album.id > 0 || this.smart.items()))
+    return (this.tab === 0 && this.photoView.mode !== 'year') || this.tab === 1 ||
+      (this.tab === ALBUMS && (this.album.id > 0 || this.smart.items()))
+  }
+
+  private folderMode(): boolean { return this.tab === 0 && this.photoView.mode === 'folder' }
+
+  private openPhotos(view: PhotoView): void {
+    if (this.tab !== 0) return
+    this.photoView = view
+    this.reset()
+  }
+
+  private changeMode(mode: PhotoMode): void {
+    if (mode === this.photoView.mode && !this.photoView.parent && !this.search) return
+    this.openPhotos(new PhotoView(mode))
+  }
+
+  private backPhotos(): void {
+    if (this.photoView.parent) this.openPhotos(this.photoView.parent)
+  }
+
+  private openCell(index: number): void {
+    const frame = this.filtered[index]
+    if (!frame) return
+    if (this.tab === 0 && this.photoView.mode === 'month' && !this.search) {
+      this.openPhotos(this.photoView.zoom(frame.stamp))
+    } else {
+      this.active = index
+    }
   }
 
   private openSmart(view: SmartView): void {
@@ -404,7 +445,23 @@ struct Index {
     this.loading = true
     this.error = ''
     try {
-      const page = this.tab === ALBUMS && this.smart.kind ? await this.library.smart.items(this.smart, this.cursor) :
+      if (this.folderMode() && this.moreFolders) {
+        const dirs = await this.library.gallery.folders(this.team, this.folderId, this.folderCursor)
+        if (id !== this.generation) return
+        this.folderId = dirs.id
+        this.folderCursor += dirs.count
+        const seen = new Set<number>(this.folders.map((f: PhotoFolder) => f.id))
+        const fresh = dirs.folders.filter((folder: PhotoFolder) => {
+          if (seen.has(folder.id)) return false
+          seen.add(folder.id)
+          return true
+        })
+        this.folders = this.folders.concat(fresh)
+        this.moreFolders = dirs.more && fresh.length > 0
+        if (this.moreFolders) return
+      }
+      const page = this.folderMode() ? await this.library.gallery.files(this.team, this.folderId, this.cursor) :
+        this.tab === ALBUMS && this.smart.kind ? await this.library.smart.items(this.smart, this.cursor) :
         this.tab === ALBUMS ? await this.library.albumItems(this.album.id, this.cursor, this.album.received) :
         this.periods.length ? await this.library.dates(this.team, this.periods, this.cursor) :
         await this.library.page(this.team, this.tab === 1, this.cursor)
@@ -414,7 +471,7 @@ struct Index {
       this.more = page.more && !stuck
       this.cursor += page.count
       this.frames = result
-      if (this.tab === 0 && !this.narrowed) this.catalog = result
+      if (this.tab === 0 && !this.folderMode() && !this.periods.length) this.catalog = result
       this.applySearch()
       if (stuck) this.toast('群晖返回了重复页，已暂停翻页')
     } catch (e) {
@@ -440,7 +497,7 @@ struct Index {
   }
 
   private requestDate(): void {
-    if (this.tab === ALBUMS) { this.applySearch(); return }
+    if (this.tab === ALBUMS || this.folderMode()) { this.applySearch(); return }
     const ranges = dateQuery(this.query)
     if (!ranges.length) { this.applySearch(); return }
     this.periods = ranges
@@ -457,6 +514,11 @@ struct Index {
       this.narrowed = false
     }
     this.filtered = []
+    if (!this.narrowed && this.tab === 0) this.periods = this.photoView.ranges()
+    this.folders = []
+    this.folderId = this.photoView.folder?.id ?? 0
+    this.folderCursor = 0
+    this.moreFolders = this.folderMode()
     this.generation++
     this.cursor = 0
     this.frames = []
@@ -658,7 +720,7 @@ struct Index {
               if (this.narrowed) { this.periods = []; this.narrowed = false; this.reset(true) }
               this.applySearch()
             }).onSubmit(() => this.requestDate())
-          if (this.tab !== ALBUMS && dateQuery(this.query).length > 0 && !this.narrowed) {
+          if (this.tab !== ALBUMS && !this.folderMode() && dateQuery(this.query).length > 0 && !this.narrowed) {
             Button('查日期').height(39).fontSize(13)
               .fontColor($r('app.color.brand_on_accent')).backgroundColor($r('app.color.brand_accent'))
               .onClick(() => this.requestDate())
@@ -685,6 +747,7 @@ struct Index {
   }
 
   private pageTitle(): string {
+    if (this.folderMode()) return this.photoView.folder?.name || '文件夹'
     if (this.tab === ALBUMS) return this.smart.title() || this.album.name || '相册'
     if (this.tab === 3) return this.showHistory ? '备份记录' : '手机备份'
     return this.tab === 0 ? '照片' : this.tab === 1 ? '视频' : '回忆'
@@ -693,7 +756,10 @@ struct Index {
   @Builder
   topArea() {
     Row({ space: 8 }) {
-      if (this.tab === 3 && this.showHistory) {
+      if (this.tab === 0 && this.photoView.parent) {
+        this.action($r('sys.symbol.arrow_left'), this.folderMode() ? '返回上级文件夹' : '返回上一级时间视图',
+          () => this.backPhotos())
+      } else if (this.tab === 3 && this.showHistory) {
         this.action($r('sys.symbol.arrow_left'), '返回手机备份', () => { this.showHistory = false })
       } else if (this.tab === ALBUMS && (this.album.id || this.smart.kind)) {
         this.action($r('sys.symbol.arrow_left'), this.smart.group ? '返回分组列表' : '返回相册列表', () => this.backAlbum())
@@ -717,6 +783,7 @@ struct Index {
             SymbolGlyph($r('sys.symbol.chevron_down')).fontSize('13vp').fontColor([$r('app.color.brand_text')])
           }.height(23).onClick(() => {
             this.team = !this.team
+            this.photoView = new PhotoView(this.photoView.mode)
             this.catalog = []
             this.reset()
           })
@@ -825,17 +892,30 @@ struct Index {
               onToggle: (f: Frame, quiet?: boolean) => this.toggle(f, quiet ?? false),
               onSessionExpired: () => this.promptReauth('desk')
             })
+          } else if (this.tab === 0 && this.photoView.mode === 'year') {
+            ForEach([this.generation], (n: number) => {
+              Years({ library: this.library, team: this.team,
+                select: (stamp: number) => this.openPhotos(this.photoView.zoom(stamp)),
+                expired: () => this.promptReauth('years') })
+            }, (n: number) => 'years-' + n)
           } else if (this.showingItems()) {
             ForEach([this.generation], (n: number) => {
               Timeline({ library: this.library!, frames: this.filtered, clips: this.tab === 1,
+                monthly: this.tab === 0 && this.photoView.mode === 'month',
+                folders: this.search ? [] : this.folders,
+                onFolder: (dir: PhotoFolder) => this.openPhotos(this.photoView.enter(dir)),
                 recent: this.smart.kind === 'recent', more: this.more, loading: this.loading,
                 search: this.search, error: this.error, empty: this.search ? '没有匹配项，试试其他关键词' :
+                  this.folderMode() ? '此文件夹为空' :
                   this.smart.kind === 'recent' ? '近 30 天没有新添加的照片或视频' :
                   this.tab === ALBUMS ? '这个相册还没有照片或视频' : this.tab === 1 ? '这个空间还没有视频' : '这个空间还没有照片或视频',
-                onOpen: (i: number) => { this.active = i }, onMore: () => this.load() })
+                onOpen: (i: number) => this.openCell(i), onMore: () => this.load() })
             }, (n: number) => String(n))
           }
         }.layoutWeight(1).width('100%')
+        if (this.tab === 0 && !this.search) {
+          PhotoModes({ mode: this.photoView.mode, select: (mode: PhotoMode) => this.changeMode(mode) })
+        }
         if (!this.folded() && !this.rail()) { this.bottomBar() }
       }.flexGrow(1).flexBasis(0).width(this.hinge.top ? '100%' : undefined)
         .height(this.hinge.top ? undefined : '100%')
@@ -863,7 +943,7 @@ struct Index {
             Button(name).layoutWeight(1).height(46)
               .backgroundColor(this.team === (i === 1) ? $r('app.color.brand_accent') : $r('app.color.bg_chip'))
               .fontColor(this.team === (i === 1) ? $r('app.color.brand_on_accent') : $r('app.color.brand_text')).fontSize(15)
-              .onClick(() => { this.catalog = []; this.team = i === 1; this.tab = 0; this.showHistory = false; this.album = new PhotoAlbum(); this.smart = new SmartView(); this.diagOpen = false; this.settings = false; this.reset() })
+              .onClick(() => { this.catalog = []; this.team = i === 1; this.photoView = new PhotoView(); this.tab = 0; this.showHistory = false; this.album = new PhotoAlbum(); this.smart = new SmartView(); this.diagOpen = false; this.settings = false; this.reset() })
           })
         }.width('100%')
       }

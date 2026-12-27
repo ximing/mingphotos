@@ -742,3 +742,128 @@ test('an unexpectedly empty first page for a known person is retryable and never
   assert.deepEqual(seen.map(q=>q.person_id),['51','51','51','52'])
   assert.ok(seen.every(q=>q.api==='SYNO.Foto.Browse.Item' && q.method==='list'))
 })
+
+const {Gallery, PhotoView, PhotoFolder} = await import('../entry/src/main/ets/core/Gallery.ts')
+const {byDate} = await import('../entry/src/main/ets/core/Dates.ets')
+
+async function galleryMock(...replies) {
+  const seen = []
+  const wire = {async post(url,headers,body) {
+    const args = Object.fromEntries(new URLSearchParams(body))
+    if (args.method === 'login') return granted()
+    assert.equal(headers.Cookie,'id=test-session')
+    assert.equal(headers['X-SYNO-TOKEN'],'test-nonce')
+    assert.ok(replies.length,'Unexpected request')
+    seen.push(args)
+    return replies.shift()
+  }}
+  const api = new Photos('example.test:5001',wire)
+  await api.login('a','b','')
+  return {gallery:new Gallery(api,wire),api,wire,seen}
+}
+
+test('timeline sections aggregate every populated month in descending order across years and pages',async()=>{
+  const section=[{list:[
+    {year:2021,month:4,day:1,item_count:160},
+    {year:2025,month:5,day:2,item_count:9}
+  ]},{list:[
+    {year:2025,month:5,day:3,item_count:2},{year:2025,month:12,day:20,item_count:15},
+    {year:2024,month:13,day:3,item_count:1},{year:2024,month:3,day:3,item_count:0}
+  ]}]
+  const {gallery,seen}=await galleryMock(get({section}),get({section:[]}),fail(119))
+  const years=await gallery.years(true)
+  assert.deepEqual(years.map(y=>[y.year,y.count]),[[2025,26],[2021,160]])
+  assert.deepEqual(years[0].months.map(m=>[m.month,m.count]),[[12,15],[5,11]])
+  assert.equal(years[0].months[0].end_time,Date.UTC(2026,0,1)/1000-1)
+  assert.equal(seen[0].api,'SYNO.FotoTeam.Browse.Timeline')
+  assert.equal(seen[0].method,'get')
+  assert.deepEqual(await gallery.years(false),[])
+  assert.equal(seen[1].api,'SYNO.Foto.Browse.Timeline')
+  await assert.rejects(()=>gallery.years(false),/失效/)
+})
+
+test('year selects a represented month and month selects a day, keeping leap days, date boundaries and the back path',()=>{
+  const stamp = Date.UTC(2024,1,11,23,59)/1000
+  const years = new PhotoView('year')
+  const months = years.zoom(stamp)
+  const days = months.zoom(stamp)
+  assert.equal(new PhotoView().mode,'day')
+  assert.equal(months.mode,'month')
+  assert.equal(days.mode,'day')
+  assert.equal(months.ranges()[0].end_time,Date.UTC(2024,2,1)/1000-1)
+  assert.equal(days.ranges()[0].end_time,Date.UTC(2024,1,12)/1000-1)
+  assert.equal(years.zoom(Date.UTC(2025,11,31)/1000).ranges()[0].end_time,Date.UTC(2026,0,1)/1000-1)
+  assert.equal(days.parent,months)
+  assert.equal(months.parent,years)
+  assert.deepEqual(new PhotoView('month').ranges(),[])
+  const frames=[30,29,28,26,25,24].map((d,i)=>frameFrom({...row(i+1),time:Date.UTC(2024,1,d)/1000},false))
+  const lines=strips(frames,4,false,true)
+  assert.deepEqual(lines.map(l=>[l.label,l.first,l.cells.length]),[['2024年3月',0,1],['2024年2月',1,4],['',5,1]])
+  assert.equal(strips(frames,3)[1].label,'2024年2月29日')
+})
+
+test('year previews request only a bounded set of thumbnails and reject an ignored time filter',async()=>{
+  const {api,wire,seen}=await galleryMock(get({list:[row(1)]}),get({list:[{...row(2),time:42}]}))
+  const month=[{start_time:Date.UTC(2024,11,1)/1000,end_time:Date.UTC(2025,0,1)/1000-1}]
+  const sample=await byDate(api,wire,'https://example.test:5001',true,month,0,4)
+  assert.equal(sample.frames[0].key(),'s1')
+  assert.equal(seen[0].limit,'4')
+  assert.equal(seen[0].additional,'["thumbnail"]')
+  assert.deepEqual(JSON.parse(seen[0].time),month)
+  await assert.rejects(()=>byDate(api,wire,'https://example.test:5001',true,month,0,4),/指定日期/)
+})
+
+test('folder mode resolves the real root, presents immediate children and keeps media in their folder',async()=>{
+  for (const team of [false,true]) {
+    const prefix=team?'SYNO.FotoTeam.Browse.':'SYNO.Foto.Browse.'
+    const thumbnail=[1,2,3,4,5].map(n=>({unit_id:n,cache_key:String(n)}))
+    const list=[{id:98,name:'/Photos/Trip/',parent:3,additional:{thumbnail}},
+      {id:11,parent:98,name:'/Photos/Trip/Day 1'},{id:3,parent:3},{id:0,parent:3}]
+    const {gallery,seen}=await galleryMock(get({folder:{id:3}}),get({list}),get({list:[row(21)]}),
+      get({list:[list[1]]}),get({list:[row(20)]}))
+    const root=await gallery.folders(team,0,0)
+    assert.equal(root.id,3)
+    assert.equal(root.count,4)
+    assert.deepEqual(root.folders.map(f=>[f.id,f.name]),[[98,'Trip']])
+    assert.equal(root.folders[0].covers.length,4)
+    assert.equal(root.folders[0].covers[0].team,team)
+    assert.equal((await gallery.files(team,root.id,0)).frames[0].id,21)
+    const nested=await gallery.folders(team,98,0)
+    assert.equal(nested.folders[0].name,'Day 1')
+    await assert.rejects(()=>gallery.files(team,98,0),/未按指定文件夹/)
+    assert.deepEqual(seen.map(q=>[q.api,q.method,q.id??q.folder_id]),[
+      [prefix+'Folder','get','0'],[prefix+'Folder','list','3'],[prefix+'Item','list','3'],
+      [prefix+'Folder','list','98'],[prefix+'Item','list','98']])
+  }
+})
+
+test('directory and media offsets are independent, and retries never expand folder or space',async()=>{
+  const list=Array.from({length:PAGE_SIZE},(_,i)=>({id:100+i,name:'d'+i,parent:3}))
+  const {gallery,seen}=await galleryMock(get({list}),get({list:[]}),fail(104),get({list:[row(9)]}),fail(105),get({folder:{id:0}}))
+  const a=await gallery.folders(true,3,0)
+  assert.equal(a.more,true)
+  const b=await gallery.folders(true,3,a.count)
+  assert.equal(b.more,false)
+  assert.equal(seen[1].offset,String(PAGE_SIZE))
+  await gallery.files(true,3,0)
+  assert.deepEqual(seen.slice(2).map(q=>[q.version,q.folder_id,q.offset]),[['7','3','0'],['2','3','0']])
+  await assert.rejects(()=>gallery.folders(true,3,0),/权限/)
+  await assert.rejects(()=>gallery.folders(true,0,0),/根文件夹/)
+  await assert.rejects(()=>gallery.files(true,0,0),/不可用/)
+  await assert.rejects(()=>gallery.folders(true,-1,0),/上一级/)
+  assert.equal(seen.length,6)
+  assert.ok(seen.every(q=>q.api.startsWith('SYNO.FotoTeam.')))
+})
+
+test('offline folders can contain both subfolders and photos, and navigating up restores the parent',async()=>{
+  const gallery=new Gallery(undefined,undefined,sampleFrames(new Date()))
+  const root=new PhotoView('folder')
+  const a=await gallery.folders(false,0,0)
+  const parent=root.enter(a.folders[0])
+  const b=await gallery.folders(false,parent.folder.id,0)
+  assert.ok((await gallery.files(false,b.id,0)).frames.length)
+  const child=parent.enter(b.folders[0])
+  assert.ok((await gallery.files(false,child.folder.id,0)).frames.length)
+  assert.equal(child.parent.parent,root)
+  assert.deepEqual(child.ranges(),[])
+})

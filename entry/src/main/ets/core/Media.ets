@@ -4,6 +4,7 @@ import { Frame, Photos, isImage, movieOffset, sampleFrames, Batch, AlbumPage, Ph
 import { SmartAlbums } from './Smart'
 import { Wire, RequestCanceledError } from './Wire'
 import type { Cancelable } from './Wire'
+import { Gallery } from './Gallery'
 import { byDate } from './Dates'
 import type { TimeWindow } from './Discovery'
 import { yearsAgo, inside } from './Discovery'
@@ -134,6 +135,7 @@ export class Library {
   private origin: string
   readonly wire?: Wire
   readonly smart: SmartAlbums
+  readonly gallery: Gallery
   readonly api?: Photos
   readonly demo: boolean
   private cacheDir: string
@@ -161,6 +163,7 @@ export class Library {
       this.api = new Photos(host, this.wire)
     }
     this.smart = new SmartAlbums(this.api, this.wire)
+    this.gallery = new Gallery(this.api, this.wire, this.sample)
     try {
       if (!exists(this.cacheDir)) fs.mkdirSync(this.cacheDir)
     } catch (_) { throw new Error('无法访问浏览缓存，请检查设备可用空间') }
@@ -339,11 +342,11 @@ export class Library {
     return page
   }
 
-  async dates(team: boolean, ranges: TimeWindow[], offset: number = 0): Promise<Batch> {
+  async dates(team: boolean, ranges: TimeWindow[], offset: number = 0, limit: number = PAGE_SIZE): Promise<Batch> {
     if (this.closed || !ranges.length) throw new Error('无法查询此日期')
-    if (this.api && this.wire) return byDate(this.api, this.wire, this.origin, team, ranges, offset)
+    if (this.api && this.wire) return byDate(this.api, this.wire, this.origin, team, ranges, offset, limit)
     const b = new Batch()
-    b.frames = this.sample.filter((f: Frame) => inside(f.stamp, ranges)).slice(offset, offset + PAGE_SIZE)
+    b.frames = this.sample.filter((f: Frame) => inside(f.stamp, ranges)).slice(offset, offset + limit)
     b.count = b.frames.length
     return b
   }
