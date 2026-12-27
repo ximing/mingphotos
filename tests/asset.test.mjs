@@ -69,9 +69,10 @@ const ph = {
   }
 }
 const io = {
-  OpenMode: {READ_ONLY:0, CREATE:fs.constants.O_CREAT, WRITE_ONLY:fs.constants.O_WRONLY, TRUNC:fs.constants.O_TRUNC},
+  OpenMode: {READ_ONLY:0, APPEND:fs.constants.O_APPEND, CREATE:fs.constants.O_CREAT, WRITE_ONLY:fs.constants.O_WRONLY, TRUNC:fs.constants.O_TRUNC},
   openSync:(p,flags)=>({fd:fs.openSync(p,flags)}), closeSync:f=>fs.closeSync(f.fd),
-  writeSync:fs.writeSync, readTextSync:p=>fs.readFileSync(p,'utf8'), renameSync:fs.renameSync,
+  writeSync:(fd,data)=>fs.writeSync(fd,data instanceof ArrayBuffer ? new Uint8Array(data) : data),
+  fsyncSync:fs.fsyncSync, readTextSync:p=>fs.readFileSync(p,'utf8'), renameSync:fs.renameSync,
   lstat:async p=>fs.lstatSync(p),
   accessSync: fs.existsSync, mkdirSync: fs.mkdirSync, listFileSync: fs.readdirSync, unlinkSync: fs.unlinkSync,
   open: async (uri, mode) => {
@@ -359,18 +360,39 @@ test('picker to queue to NAS transfer: verifies both live resources, cleans stag
   assert.equal(photo.split('.')[0],video.split('.')[0])
   assert.deepEqual(fs.readdirSync(stage),[])
   assert.ok(!fs.readFileSync(path.join(root,'mobile-backup.json'),'utf8').includes('file://'))
-  await queue.pick()
-  await queue.run()
+  const journal=path.join(root,'mobile-history.jsonl')
+  assert.doesNotMatch(fs.readFileSync(journal,'utf8'),/file:|backup-stage|picker:|export-/)
+  fs.appendFileSync(journal,'\n{"broken":')
+  queue.close()
+  const reopened=backupFor(state.ctx,client,'my-account',s=>snapshot=s)
+  assert.equal(snapshot.historyCount,3)
+  assert.equal(reopened.history('合照')[0].targets.length,2)
+  const opened=state.fdClosed
+  await reopened.pick()
+  assert.equal(snapshot.known,3)
+  await reopened.run()
+  assert.equal(state.fdClosed,opened)
   assert.equal(snapshot.skipped,3)
   assert.deepEqual(snapshot.rows.flatMap(r=>r.targets),[...files.keys()])
   assert.deepEqual(snapshot.rows.map(r=>r.status),['skipped','skipped','skipped'])
   assert.equal(writes,4)
   assert.equal(state.requests,0)
-  queue.close()
+  assets[1].modified++
+  await reopened.pick()
+  assert.equal(snapshot.known,2)
+  assert.equal(snapshot.remaining,1)
+  await reopened.run()
+  assert.equal(writes,4)
+  reopened.close()
+  const afterEdit=backupFor(state.ctx,client,'my-account',s=>snapshot=s)
+  assert.equal(snapshot.historyCount,4)
+  afterEdit.close()
   state.acl=true
   assert.equal(albumCapable(),true)
   const next=backupFor(state.ctx,client,'different-account',s=>snapshot=s)
   assert.equal(snapshot.last,0)
+  assert.equal(snapshot.historyCount,0)
+  assert.equal(fs.existsSync(journal),false)
   await next.chooseAlbum()
   assert.equal(state.requests,1)
   assert.equal(snapshot.phase,'idle')

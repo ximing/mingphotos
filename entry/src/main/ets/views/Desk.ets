@@ -234,8 +234,8 @@ export struct Desk {
               }
               Row({ space: 5 }) {
                 if (f.video() || f.kind === 'live') {
-                  Image(f.video() ? $r('app.media.ic_play') : $r('app.media.ic_motion'))
-                    .width(15).height(15).fillColor(Color.White)
+                  SymbolGlyph(f.video() ? $r('sys.symbol.play_fill') : $r('sys.symbol.livephoto'))
+                    .fontSize('15vp').fontColor([Color.White])
                 }
                 Text(day(f.stamp)).fontColor(Color.White).fontSize(14).fontWeight(FontWeight.Medium)
               }
@@ -250,9 +250,9 @@ export struct Desk {
             if (!this.candidate(history)!.video()) {
               Button({ type: ButtonType.Circle }) {
                 if (this.picked(this.candidate(history)!)) {
-                  Image($r('app.media.ic_liked')).width(21).height(21)
+                  SymbolGlyph($r('sys.symbol.heart_fill')).fontSize('21vp').fontColor(['#FF8874'])
                 } else {
-                  Image($r('app.media.ic_heart')).width(21).height(21).fillColor(Color.White)
+                  SymbolGlyph($r('sys.symbol.heart')).fontSize('21vp').fontColor([Color.White])
                 }
               }.width(42).height(42).backgroundColor('#85062221').enabled(!this.adding)
                 .accessibilityText(this.picked(this.candidate(history)!) ? '移出桌面精选' : '加入桌面精选')
@@ -263,7 +263,7 @@ export struct Desk {
           if (this.options(history) > 1) {
             Button({ type: ButtonType.Capsule }) {
               Row({ space: 5 }) {
-                Image($r('app.media.ic_reload')).width(15).height(15).fillColor(Color.White)
+                SymbolGlyph($r('sys.symbol.arrow_clockwise')).fontSize('15vp').fontColor([Color.White])
                 Text('换一张').fontSize(13).fontColor(Color.White)
               }
             }.height(38).padding({ left: 12, right: 12 }).backgroundColor('#95082222').enabled(!this.adding)
@@ -298,8 +298,8 @@ export struct Desk {
           .objectFit(ImageFit.Cover)
       } else {
         Column() {
-          Image(history ? $r('app.media.ic_picture') : $r('app.media.ic_heart'))
-            .width(23).height(23).fillColor($r('app.color.brand_text'))
+          SymbolGlyph(history ? $r('sys.symbol.picture') : $r('sys.symbol.heart'))
+            .fontSize('23vp').fontColor([$r('app.color.brand_text')])
         }.width(this.paneWidth < 620 ? 46 : 62).height(this.paneWidth < 620 ? 46 : 62)
           .backgroundColor($r('app.color.bg_surface_soft')).borderRadius(13).justifyContent(FlexAlign.Center)
       }
@@ -327,7 +327,7 @@ export struct Desk {
           Image(fileUri.getUriFromPath(this.pathFor(p))).objectFit(ImageFit.Cover)
             .width('100%').height('100%').borderRadius(12).onClick(() => this.open(p))
           Button({ type: ButtonType.Circle }) {
-            Image($r('app.media.ic_close')).width(16).height(16).fillColor(Color.White)
+            SymbolGlyph($r('sys.symbol.xmark')).fontSize('16vp').fontColor([Color.White])
           }.width(33).height(33).backgroundColor('#880B2022').margin(5)
             .accessibilityText('移出桌面精选').enabled(!this.adding).onClick(() => this.remove(p))
         }.width((99.99 / galleryColumns(this.paneWidth)) + '%').aspectRatio(1).padding(2)

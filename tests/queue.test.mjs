@@ -297,3 +297,40 @@ test('layout responds to narrow outer screen, tablet, split screen and actual ho
  assert.equal(hingeFor(830,700,400,0,30,700).left,388)
  assert.equal(hingeFor(360,700,0,800,830,22).top,0)
 })
+
+test('after a process restart an incomplete album resumes without re-exporting verified assets',async()=>{
+ const rows=[]
+ const root='/home/Photos/MobileBackup/映日/2026/12/'
+ const cfg=new BackupConfig()
+ cfg.owner='a'
+ const h=fake(group(4),cfg)
+ h.port.history={read:()=>rows,append:r=>rows.push(r)}
+ const send=h.port.send
+ h.port.send=async (file,stamp,pair,progress,verified)=>{
+   if(file.name==='2.jpg')throw new Error('interrupted')
+   verified(root+file.name)
+   return send(file,stamp,pair,progress)
+ }
+ await h.auto()
+ assert.equal(h.state.phase,'failed')
+ assert.equal(h.state.historyCount,2)
+ assert.equal(h.persisted.checkpoint,'')
+ h.queue.close()
+ const again=fake(group(4),forOwner(h.persisted,'a'))
+ again.port.history=h.port.history
+ const resend=again.port.send
+ again.port.send=async(file,stamp,pair,progress,verified)=>{
+   verified(root+file.name)
+   return resend(file,stamp,pair,progress)
+ }
+ again.queue=new BackupQueue(again.port,again.config,v=>again.state=v)
+ again.queue.check()
+ await tick()
+ assert.equal(again.state.phase,'done')
+ assert.deepEqual(again.calls.map(f=>f.name),['2.jpg','3.jpg'])
+ assert.equal(again.state.historyCount,4)
+ again.queue.startAlbum(true)
+ await tick()
+ assert.equal(again.calls.length,6)
+ assert.equal(again.state.historyCount,4)
+})

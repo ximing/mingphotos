@@ -2,7 +2,7 @@
   "color": [
     {
       "name": "window",
-      "value": "#F7F6F1"
+      "value": "#F5F5EF"
     },
     {
       "name": "bg_page",
@@ -95,6 +95,10 @@
     {
       "name": "card_empty_hint",
       "value": "#526B66"
+    },
+    {
+      "name": "favorite",
+      "value": "#C54332"
     }
   ]
 }

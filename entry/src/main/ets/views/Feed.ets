@@ -174,8 +174,8 @@ export struct Thumb {
           .onError(() => { this.failed = true })
       } else {
         Column({ space: 5 }) {
-          Image(this.item.video() ? $r('app.media.ic_film') : $r('app.media.ic_picture'))
-            .width(27).fillColor($r('app.color.text_muted'))
+          SymbolGlyph(this.item.video() ? $r('sys.symbol.play_round_rectangle') : $r('sys.symbol.picture'))
+            .fontSize('27vp').fontColor([$r('app.color.text_muted')])
           if (this.failed) {
             Text('暂无预览').fontSize(11).fontColor($r('app.color.text_muted'))
           }
@@ -183,8 +183,8 @@ export struct Thumb {
       }
       if (!this.compact && (this.item.kind === 'live' || this.item.video())) {
         Row({ space: 4 }) {
-          Image(this.item.video() ? $r('app.media.ic_play') : $r('app.media.ic_motion'))
-            .width(13).height(13).fillColor(Color.White)
+          SymbolGlyph(this.item.video() ? $r('sys.symbol.play_fill') : $r('sys.symbol.livephoto'))
+            .fontSize('13vp').fontColor([Color.White])
           Text(this.item.video() ? this.item.seconds ? duration(this.item.seconds) : '视频' : '动态')
             .fontSize(11).fontWeight(FontWeight.Medium).fontColor(Color.White)
         }.height(23).padding({ left: 7, right: 8 }).borderRadius(12).margin(7).backgroundColor('#73051216')
@@ -264,7 +264,7 @@ export struct Timeline {
               .fontColor($r('app.color.brand_text')).backgroundColor($r('app.color.bg_chip'))
               .onClick(() => this.onMore())
           } else if (!this.frames.length) {
-            Image($r('app.media.ic_picture')).width(42).fillColor($r('app.color.text_muted'))
+            SymbolGlyph($r('sys.symbol.picture')).fontSize('42vp').fontColor([$r('app.color.text_muted')])
             Text(this.empty).fontSize(15).fontColor($r('app.color.text_muted'))
           } else {
             Text('共 ' + this.frames.length + ' 项').fontSize(12).fontColor($r('app.color.text_muted'))

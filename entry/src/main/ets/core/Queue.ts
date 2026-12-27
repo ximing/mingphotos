@@ -1,7 +1,7 @@
 import type { AssetAlbum, AssetFile, AssetRef } from './Asset'
 
-// Only hand-picked metadata is kept for the last confirmed batch. Never store
-// source URIs, staging paths or arbitrary error messages here.
+// The current batch tracks retries. The independent history contains only
+// verified revisions. Neither may contain a picker URI or a staging path.
 export class BackupRow {
   key: string = ''
   name: string = ''
@@ -9,6 +9,7 @@ export class BackupRow {
   moving: boolean = false
   status: string = 'pending'
   targets: string[] = []
+  verifiedAt: number = 0
 }
 
 function pending(row: BackupRow): boolean {
@@ -43,9 +44,25 @@ function safeBatch(rows: BackupRow[]): BackupRow[] {
     row.moving = r.moving
     row.status = r.status
     row.targets = r.targets.slice()
+    row.verifiedAt = Number.isSafeInteger(r.verifiedAt) && r.verifiedAt > 0 ? r.verifiedAt : 0
     result.push(row)
   }
   return result
+}
+
+function verifiedRow(value: BackupRow): BackupRow | undefined {
+  const row = safeBatch([value])[0]
+  if (!row || pending(row) || row.targets.length !== (row.moving ? 2 : 1)) return undefined
+  for (const target of row.targets) {
+    if (!/^\/home\/Photos\/MobileBackup\/映日\/\d{4}\/(0[1-9]|1[0-2])\/[^/\\\x00-\x1f]+$/.test(target)) return undefined
+  }
+  if (row.moving && (row.targets[0] === row.targets[1] || !/\.mp4$/i.test(row.targets[1]))) return undefined
+  return row
+}
+
+export interface BackupHistory {
+  read(): BackupRow[]
+  append(row: BackupRow): void
 }
 
 // Only a completed album pass advances the checkpoint. Temporary picker URIs
@@ -75,6 +92,8 @@ export class TransferView {
   wifi: boolean = true
   saved: number = 0
   skipped: number = 0
+  known: number = 0
+  historyCount: number = 0
   failed: number = 0
   skippedFailed: number = 0
   total: number = 0
@@ -90,6 +109,7 @@ export class TransferView {
 }
 
 export interface BackupPort {
+  history?: BackupHistory
   pick(moving: boolean): Promise<AssetRef[]>
   albums(): Promise<AssetAlbum[]>
   scan(uri: string, offset: number, limit: number): Promise<AssetRef[]>
@@ -138,6 +158,8 @@ export class BackupQueue {
   private scanning: boolean = false
   private page: AssetRef[] = []
   private seen: Set<string> = new Set()
+  private records: Map<string, BackupRow> = new Map()
+  private rechecking: boolean = false
   private verified: Set<string> = new Set()
   private snapshot?: Set<string>
   private changes: number = 0
@@ -153,7 +175,47 @@ export class BackupQueue {
     this.port = port
     this.cfg = config
     this.report = report
+    try {
+      const saved = port.history?.read() ?? []
+      for (const value of saved) {
+        const row = verifiedRow(value)
+        if (row) {
+          this.records.delete(row.key)
+          this.records.set(row.key, row)
+        }
+      }
+      // Upgrade the last legacy receipt. A pending row or a partial live
+      // pair is never evidence that a revision reached the NAS.
+      for (const value of config.manual) {
+        const row = verifiedRow(value)
+        if (row && !this.records.has(row.key)) this.record(row)
+      }
+    } catch (_) {
+      this.view.message = '本机备份记录读取不完整，未确认的文件将重新核对。'
+    }
     this.show()
+  }
+
+  history(query: string = ''): BackupRow[] {
+    const term = query.trim().toLowerCase()
+    return Array.from(this.records.values()).reverse().filter((row: BackupRow) =>
+      !term || row.name.toLowerCase().includes(term))
+  }
+
+  private record(row: BackupRow): void {
+    try {
+      this.port.history?.append(row)
+    } catch (_) {
+      throw new Error('群晖已校验，本机无法保存备份记录。请检查存储空间后重试。')
+    }
+    this.records.delete(row.key)
+    this.records.set(row.key, row)
+  }
+
+  private completed(item: AssetRef): BackupRow | undefined {
+    const known = this.records.get(item.key)
+    return known && known.name === item.name && known.moving === item.isMoving &&
+      known.bytes === (item.size ?? 0) ? known : undefined
   }
 
   private show(): void {
@@ -172,6 +234,8 @@ export class BackupQueue {
     snap.total = s.total
     snap.saved = s.saved
     snap.skipped = s.skipped
+    snap.known = s.known
+    snap.historyCount = this.records.size
     snap.failed = s.failed
     snap.skippedFailed = this.skippedFailed
     snap.percent = s.percent
@@ -252,6 +316,7 @@ export class BackupQueue {
     this.scanning = false
     this.pausing = false
     this.blocked = false
+    this.rechecking = false
     this.verified.clear()
     this.snapshot = undefined
     this.changes = 0
@@ -290,27 +355,57 @@ export class BackupQueue {
         const checked = safeBatch(rows)
         if (checked.length !== rows.length) throw new Error('无法核对所选文件，请检查名称和数量')
         if (recover) {
+          // Allow selecting the whole interrupted batch again. Every outstanding
+          // revision must match, and extras must be verified members of that batch.
           const waiting = this.cfg.manual.filter(pending)
-          if (waiting.length !== rows.length || !rows.every((r: BackupRow) =>
-            waiting.some((w: BackupRow) => w.key === r.key && w.name === r.name &&
-              w.moving === r.moving && w.bytes === r.bytes))) {
+          if (!waiting.every((w: BackupRow) => this.seen.has(w.key)) ||
+            !rows.every((r: BackupRow, i: number) => this.cfg.manual.some((w: BackupRow) =>
+              w.key === r.key && w.name === r.name && w.moving === r.moving && w.bytes === r.bytes &&
+              (pending(w) || !!this.completed(this.page[i]))))) {
             throw new Error('与上次未完成清单不一致，未上传。请按明细重选，或另建一批备份。')
           }
         }
-        this.view.rows = checked
-        this.view.total = checked.length
         this.view.phase = 'ready'
-        for (const row of checked) {
-          this.view.selectedBytes += row.bytes
-          if (!row.bytes || row.moving) this.view.unknownSize = true
-        }
-        this.view.status = '含 ' + checked.filter((r: BackupRow) => r.moving).length + ' 张动态照片'
+        this.planSelection(checked, false)
       }
     } catch (e) {
       this.view.phase = 'idle'
       this.page = []
       this.view.message = (e as Error).message || '选择失败，请重试'
     }
+    this.show()
+  }
+
+  private planSelection(rows: BackupRow[], recheck: boolean): void {
+    this.view.rows = rows
+    this.view.total = rows.length
+    this.view.known = 0
+    this.view.selectedBytes = 0
+    this.view.unknownSize = false
+    let moving = 0
+    for (let i = 0; i < rows.length; i++) {
+      const row = rows[i]
+      const previous = recheck ? undefined : this.completed(this.page[i])
+      if (previous) {
+        row.status = 'skipped'
+        row.targets = previous.targets.slice()
+        row.verifiedAt = previous.verifiedAt
+        this.view.known++
+      } else {
+        if (row.moving) moving++
+        this.view.selectedBytes += row.bytes
+        if (!row.bytes || row.moving) this.view.unknownSize = true
+      }
+    }
+    this.view.skipped = this.view.known
+    this.view.status = this.view.known === rows.length ? '本机已有这 ' + rows.length + ' 项的校验记录，无需重复上传。' :
+      this.view.known ? '已备份 ' + this.view.known + ' 项，本次只处理其余 ' + (rows.length - this.view.known) + ' 项' :
+      recheck ? '将重新核对所选原件，补传缺失的文件' : moving ? '含 ' + moving + ' 张动态照片' : ''
+  }
+
+  recheckSelection(): void {
+    if (!this.alive || this.scanning || this.confirmed || this.view.phase !== 'ready' || !this.view.known) return
+    this.planSelection(this.page.map(describeRow), true)
     this.show()
   }
 
@@ -354,6 +449,7 @@ export class BackupQueue {
   startAlbum(recheck: boolean = false): void {
     if (!this.free() || !this.cfg.album || !this.cfg.automatic) return
     this.reset()
+    this.rechecking = recheck
     if (!recheck) this.verified = new Set<string>(this.cfg.revisions)
     this.scanning = true
     this.complete = false
@@ -431,6 +527,7 @@ export class BackupQueue {
         keys.add(item.key)
         uris.add(item.uri)
         if (!this.verified.has(item.key) && !this.skippedKeys.has(item.key) &&
+          (this.rechecking || !this.completed(item)) &&
           (this.cfg.videos || !item.video || item.isMoving)) pending.push(item)
       }
       if (batch.length < this.limit) break
@@ -453,8 +550,10 @@ export class BackupQueue {
     this.view.status = item.isMoving ? '正在读取动态照片' : '正在读取原件'
     this.view.percent = 0
     this.show()
-    const row = this.scanning ? undefined : this.view.rows.find((r: BackupRow) => r.key === item.key)
-    if (row) row.status = 'pending'
+    const row = this.scanning ? describeRow(item) : this.view.rows.find((r: BackupRow) => r.key === item.key)
+    if (!row) throw new Error('未找到备份项目，请重新选择')
+    row.status = 'pending'
+    row.targets = []
     const files = await this.port.prepare(item)
     try {
       if (!this.alive) return false
@@ -472,12 +571,16 @@ export class BackupQueue {
           const progress = Math.min(99, Math.floor(100 * (i + Math.min(bytes / file.size, 1)) / files.length))
           if (progress > this.view.percent) { this.view.percent = progress; this.show() }
         }, (target: string) => {
-          if (this.alive && row) row.targets[i] = target
+          if (this.alive) row.targets[i] = target
         })
         if (!this.alive) return false
         skipped = skipped && existing
       }
-      if (row) row.status = skipped ? 'skipped' : 'saved'
+      row.status = skipped ? 'skipped' : 'saved'
+      row.verifiedAt = Date.now()
+      const receipt = verifiedRow(row)
+      if (receipt) this.record(receipt)
+      else if (this.port.history) throw new Error('未能记录全部已校验的目标文件，请重试')
       if (skipped) this.view.skipped++
       else this.view.saved++
       this.view.recent = [(skipped ? '已存在  ·  ' : '已校验  ·  ') + item.name].concat(this.view.recent).slice(0, 5)
@@ -517,6 +620,15 @@ export class BackupQueue {
     this.resumeAfterSkip = false
     const single = onlyFailedItem && !this.scanning && this.view.phase === 'failed'
     if (!this.scanning && !this.confirmed) {
+      if (this.view.known && this.view.known === this.view.total) {
+        // Do not replace a previous interrupted batch with a no-op.
+        this.page = []
+        this.view.phase = 'done'
+        this.view.status = ''
+        this.view.message = '所选文件均已备份，无需重复上传'
+        this.show()
+        return
+      }
       // A crash after DSM committed a file is safe: its pending item is
       // re-selected by the user and checked against the remote on retry.
       const previous = this.cfg.manual
@@ -527,6 +639,7 @@ export class BackupQueue {
         this.show()
         return
       }
+      this.page = this.page.filter((_: AssetRef, i: number) => pending(this.view.rows[i]))
       this.confirmed = true
     } else if (!this.scanning && !this.persist()) {
       this.view.message = '进度未保存，仍在暂停。请检查本机存储后继续。'

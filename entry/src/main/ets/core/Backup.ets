@@ -1,12 +1,13 @@
 import { common, bundleManager } from '@kit.AbilityKit'
 import { BusinessError } from '@kit.BasicServicesKit'
+import { util } from '@kit.ArkTS'
 import { fileIo as fs } from '@kit.CoreFileKit'
 import { connection } from '@kit.NetworkKit'
 import { Phone } from './Phone'
 import { Library, saveFile, discard } from './Media'
 import type { AssetAlbum, AssetFile, AssetRef } from './Asset'
 import { uploadOriginal } from './NasBackup'
-import type { BackupPort } from './Queue'
+import type { BackupPort, BackupHistory, BackupRow } from './Queue'
 import { BackupConfig, BackupQueue, forOwner, TransferView } from './Queue'
 import { recordDiag } from './Diag'
 
@@ -30,15 +31,79 @@ export function albumCapable(): boolean {
 }
 
 export function forgetBackup(root: string): void {
+  discard(root + '/mobile-history.jsonl')
+  discard(root + '/mobile-history.jsonl.tmp')
   discard(root + '/mobile-backup.json')
   discard(root + '/mobile-backup.json.tmp')
 }
 
+// One record per verified asset, independent of the last hand-picked batch
+// and album checkpoint. Append instead of rewriting the entire library on every photo.
+class FileHistory implements BackupHistory {
+  private file: string
+  private header: string
+  private initialized: boolean = false
+
+  constructor(root: string, owner: string) {
+    this.file = root + '/mobile-history.jsonl'
+    this.header = JSON.stringify(owner)
+  }
+
+  read(): BackupRow[] {
+    let lines: string[]
+    try {
+      if (!fs.accessSync(this.file)) return []
+      lines = fs.readTextSync(this.file).split('\n')
+    } catch (err) {
+      recordDiag('Backup', 'history.read', errCode(err as BusinessError))
+      throw new Error('无法读取备份记录')
+    }
+    if (lines[0] !== this.header) {
+      discard(this.file)
+      return []
+    }
+    this.initialized = true
+    const rows: BackupRow[] = []
+    for (let i = 1; i < lines.length; i++) {
+      if (!lines[i]) continue
+      try { rows.push(JSON.parse(lines[i]) as BackupRow) }
+      catch (_) { recordDiag('Backup', 'history', 'incomplete entry') }
+    }
+    return rows
+  }
+
+  append(row: BackupRow): void {
+    try {
+      if (!this.initialized) {
+        if (fs.accessSync(this.file)) throw new Error('旧记录无法读取')
+        const tmp = this.file + '.tmp'
+        saveFile(tmp, this.header)
+        if (fs.readTextSync(tmp) !== this.header) throw new Error('写入失败')
+        fs.renameSync(tmp, this.file)
+        this.initialized = true
+      }
+      // A leading newline isolates any incomplete write left by an interrupted session.
+      const data = new util.TextEncoder().encodeInto('\n' + JSON.stringify(row))
+      const file = fs.openSync(this.file, fs.OpenMode.WRITE_ONLY | fs.OpenMode.APPEND)
+      try {
+        if (fs.writeSync(file.fd, data.buffer as ArrayBuffer) !== data.byteLength) throw new Error('写入未完成')
+        fs.fsyncSync(file.fd)
+      } finally { fs.closeSync(file) }
+    } catch (err) {
+      discard(this.file + '.tmp')
+      recordDiag('Backup', 'history.append', errCode(err as BusinessError))
+      throw new Error('无法写入备份记录')
+    }
+  }
+}
+
 class Handset implements BackupPort {
+  history: BackupHistory
   private phone: Phone
   private library: Library
   private file: string
-  constructor(ctx: common.UIAbilityContext, library: Library) {
+  constructor(ctx: common.UIAbilityContext, library: Library, owner: string) {
+    this.history = new FileHistory(ctx.filesDir, owner)
     this.phone = new Phone(ctx)
     this.library = library
     this.file = ctx.filesDir + '/mobile-backup.json'
@@ -135,11 +200,13 @@ class Practice implements BackupPort {
   close(): void {}
   wireless(): boolean { return true }
   store(cfg: BackupConfig): void {}
-  async send(f: AssetFile, stamp: number, pair: string, progress: (sent: number) => void): Promise<boolean> {
+  async send(f: AssetFile, stamp: number, pair: string, progress: (sent: number) => void,
+    verified?: (path: string) => void): Promise<boolean> {
     for (let i = 1; i <= 3; i++) {
       await new Promise<void>((resolve: () => void) => { setTimeout(resolve, 260) })
       progress(i)
     }
+    if (verified) verified('/home/Photos/MobileBackup/映日/2026/01/' + f.name)
     return f.hash === 'three'
   }
 }
@@ -147,6 +214,6 @@ class Practice implements BackupPort {
 export function backupFor(ctx: common.UIAbilityContext, library: Library, owner: string,
   report: (v: TransferView) => void): BackupQueue {
   if (library.demo) return new BackupQueue(new Practice(), new BackupConfig(), report)
-  const port = new Handset(ctx, library)
+  const port = new Handset(ctx, library, owner)
   return new BackupQueue(port, port.start(owner), report)
 }

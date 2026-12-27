@@ -7,7 +7,7 @@ import { loginLayout } from '../core/Layout'
 import { BackupPane } from '../views/BackupPane'
 import { common } from '@kit.AbilityKit'
 import { fileIo as fs } from '@kit.CoreFileKit'
-import { Frame, Selection, merge, isSessionExpired } from '../core/Library'
+import { Frame, PhotoAlbum, Selection, merge, isSessionExpired } from '../core/Library'
 import { Library, saveFile, discard } from '../core/Media'
 import { readDiag, clearDiag, recordDiag } from '../core/Diag'
 import { Picks } from '../widget/Picks'
@@ -15,8 +15,11 @@ import { addressFor, readAddress, selectAddress } from '../core/Identity'
 import type { Address } from '../core/Identity'
 import { Connect, ConfirmConnection, ReauthSheet } from '../views/Connect'
 import { Desk, MemoryCover } from '../views/Desk'
+import { Albums } from '../views/Albums'
 import { Timeline } from '../views/Feed'
 import { Viewer } from '../views/Viewer'
+
+const ALBUMS = 4
 
 interface LocalRecord { owner: string; items?: Selection[] }
 
@@ -42,6 +45,8 @@ struct Index {
   private pendingRetry: string = ''
   private pendingSelection?: Selection
   @State private tab: number = 0
+  @State private album: PhotoAlbum = new PhotoAlbum()
+  @State private albumRevision: number = 0
   @State private team: boolean = false
   @State private frames: Frame[] = []
   @State private catalog: Frame[] = []
@@ -53,6 +58,7 @@ struct Index {
   @State private widthVp: number = 360
   @State private heightVp: number = 720
   @State private hinge: Hinge = new Hinge()
+  @State private showHistory: boolean = false
   @State private transfer: TransferView = new TransferView()
   @StorageProp('foreground') @Watch('focusChanged') private foreground: boolean = true
   private supportsAlbums: boolean = false
@@ -141,7 +147,9 @@ struct Index {
     if (this.active >= 0) { this.dismiss(); return true }
     if (this.diagOpen) { this.diagOpen = false; return true }
     if (this.settings) { this.settings = false; return true }
+    if (this.showHistory) { this.showHistory = false; return true }
     if (this.search) { this.hideSearch(); return true }
+    if (this.tab === ALBUMS && this.album.id) { this.showAlbums(); return true }
     if (this.connected && this.tab !== 0) { this.changeTab(0); return true }
     return false
   }
@@ -202,11 +210,13 @@ struct Index {
         this.load()
       } else if (retry === 'selection' && sel) {
         this.openSelection(sel)
+      } else if (retry === 'albums' && this.tab === ALBUMS) {
+        this.albumRevision++
       } else if (retry === 'desk') {
         this.deskRetrySeq++
       } else if (retry === 'backup' && this.queue && this.transfer.phase === 'failed') {
         this.queue.run()
-      } else if (this.tab < 2 && this.error) {
+      } else if (this.showingItems() && this.error) {
         this.error = ''
         this.load()
       }
@@ -231,6 +241,15 @@ struct Index {
         owners.push(typeof record.owner === 'string' ? record.owner : '')
       } catch (_) { owners.push('') }
     }
+    // A previous process may have exited after a journal write but before the
+    // corresponding batch update. Apply the same account-switch confirmation.
+    const history = this.ctx.filesDir + '/mobile-history.jsonl'
+    try {
+      if (fs.accessSync(history)) {
+        const header = fs.readLinesSync(history).next().value
+        owners.push(JSON.parse(header) as string)
+      }
+    } catch (_) { owners.push('') }
     return owners
   }
 
@@ -317,6 +336,8 @@ struct Index {
     clearInterval(this.checkTimer)
     this.queue?.close()
     this.queue = undefined
+    this.showHistory = false
+    this.album = new PhotoAlbum()
     this.transfer = new TransferView()
     this.catalog = []
     this.filtered = []
@@ -355,13 +376,23 @@ struct Index {
     }
   }
 
+  private showingItems(): boolean {
+    return this.tab < 2 || (this.tab === ALBUMS && this.album.id > 0)
+  }
+
+  private showAlbums(): void {
+    this.album = new PhotoAlbum()
+    this.reset()
+  }
+
   private async load(): Promise<void> {
-    if (this.loading || !this.more || !this.library || this.tab >= 2) return
+    if (this.loading || !this.more || !this.library || !this.showingItems()) return
     const id = this.generation
     this.loading = true
     this.error = ''
     try {
-      const page = this.periods.length ? await this.library.dates(this.team, this.periods, this.cursor) :
+      const page = this.tab === ALBUMS ? await this.library.albumItems(this.album.id, this.cursor) :
+        this.periods.length ? await this.library.dates(this.team, this.periods, this.cursor) :
         await this.library.page(this.team, this.tab === 1, this.cursor)
       if (id !== this.generation) return
       const result = merge(this.frames, page.frames)
@@ -395,6 +426,7 @@ struct Index {
   }
 
   private requestDate(): void {
+    if (this.tab === ALBUMS) { this.applySearch(); return }
     const ranges = dateQuery(this.query)
     if (!ranges.length) { this.applySearch(); return }
     this.periods = ranges
@@ -417,11 +449,16 @@ struct Index {
     this.error = ''
     this.loading = false
     this.more = true
-    if (this.tab < 2) this.load()
+    if (this.showingItems()) this.load()
   }
 
   private changeTab(value: number): void {
-    if (value === this.tab) return
+    this.showHistory = false
+    if (value === this.tab) {
+      if (value === ALBUMS && this.album.id) this.showAlbums()
+      return
+    }
+    this.album = new PhotoAlbum()
     this.tab = value
     this.reset()
   }
@@ -518,7 +555,7 @@ struct Index {
   @Builder
   action(icon: Resource, label: string, run: () => void) {
     Button({ type: ButtonType.Circle }) {
-      Image(icon).width(20).height(20).fillColor($r('app.color.brand_text'))
+      SymbolGlyph(icon).fontSize('21vp').fontColor([$r('app.color.brand_text')])
     }.width(40).height(40).accessibilityText(label).backgroundColor($r('app.color.bg_chip')).onClick(run)
   }
 
@@ -535,27 +572,29 @@ struct Index {
   navigation(value: number, title: string, icon: Resource) {
     Flex({ direction: this.rail() > 80 ? FlexDirection.Row : FlexDirection.Column,
       justifyContent: this.rail() > 80 ? FlexAlign.Start : FlexAlign.Center, alignItems: ItemAlign.Center }) {
-      Image(icon).width(22).height(22).opacity(this.tab === value ? 1 : 0.72)
-        .fillColor(this.tab === value ? $r('app.color.brand_text') : $r('app.color.text_muted'))
+      SymbolGlyph(icon).fontSize('23vp')
+        .fontWeight(this.tab === value ? FontWeight.Medium : FontWeight.Regular)
+        .fontColor([this.tab === value ? $r('app.color.brand_text') : $r('app.color.text_muted')])
         .margin({ left: this.rail() > 80 ? 17 : 0, right: this.rail() > 80 ? 13 : 0, bottom: this.rail() > 80 ? 0 : 4 })
       Text(title).fontSize(this.rail() > 80 ? 16 : 12).fontWeight(this.tab === value ? FontWeight.Bold : FontWeight.Regular)
         .fontColor(this.tab === value ? $r('app.color.brand_text') : $r('app.color.text_muted'))
-    }.width(this.rail() > 0 ? '100%' : '25%').height(this.rail() > 80 ? 51 : 58)
+    }.width(this.rail() > 0 ? '100%' : '20%').height(this.rail() > 80 || this.heightVp < 360 ? 51 : 58)
       .borderRadius(17).backgroundColor(this.tab === value && this.rail() ? $r('app.color.bg_chip_active') : Color.Transparent)
       .accessibilityText(title).onClick(() => this.changeTab(value))
   }
 
   @Builder
   destinations() {
-    this.navigation(0, '照片', $r('app.media.ic_grid'))
-    this.navigation(1, '视频', $r('app.media.nav_film'))
-    this.navigation(2, '回忆', $r('app.media.ic_history'))
-    this.navigation(3, '备份', $r('app.media.ic_upload'))
+    this.navigation(0, '照片', $r('sys.symbol.picture'))
+    this.navigation(1, '视频', $r('sys.symbol.play_round_rectangle'))
+    this.navigation(ALBUMS, '相册', $r('sys.symbol.picture_on_square'))
+    this.navigation(2, '回忆', $r('sys.symbol.arrow_counterclockwise_clock'))
+    this.navigation(3, '备份', $r('sys.symbol.cloud_and_arrow_up'))
   }
 
   @Builder
   side() {
-    Column({ space: 8 }) {
+    Column({ space: this.heightVp < 360 ? 0 : 8 }) {
       if (this.heightVp >= 465) {
         Row({ space: 10 }) {
           Image($r('app.media.logo')).width(34).height(34).borderRadius(9)
@@ -572,7 +611,7 @@ struct Index {
           .fontSize(12).fontColor($r('app.color.text_muted')).padding(10)
       }
     }.padding({ top: 15, left: 8, right: 8, bottom: 14 }).width(this.rail()).height('100%').flexShrink(0)
-      .backgroundColor($r('app.color.bg_rail'))
+      .backgroundColor($r('app.color.bg_page'))
   }
 
   @Builder
@@ -604,7 +643,7 @@ struct Index {
               if (this.narrowed) { this.periods = []; this.narrowed = false; this.reset(true) }
               this.applySearch()
             }).onSubmit(() => this.requestDate())
-          if (dateQuery(this.query).length > 0 && !this.narrowed) {
+          if (this.tab !== ALBUMS && dateQuery(this.query).length > 0 && !this.narrowed) {
             Button('查日期').height(39).fontSize(13)
               .fontColor($r('app.color.brand_on_accent')).backgroundColor($r('app.color.brand_accent'))
               .onClick(() => this.requestDate())
@@ -630,19 +669,36 @@ struct Index {
     }.padding({ left: 16, right: 16, top: 5, bottom: 4 }).width('100%')
   }
 
+  private pageTitle(): string {
+    if (this.tab === ALBUMS) return this.album.name || '相册'
+    if (this.tab === 3) return this.showHistory ? '备份记录' : '手机备份'
+    return this.tab === 0 ? '照片' : this.tab === 1 ? '视频' : '回忆'
+  }
+
   @Builder
   topArea() {
     Row({ space: 8 }) {
+      if (this.tab === 3 && this.showHistory) {
+        this.action($r('sys.symbol.arrow_left'), '返回手机备份', () => { this.showHistory = false })
+      } else if (this.tab === ALBUMS && this.album.id) {
+        this.action($r('sys.symbol.arrow_left'), '返回相册列表', () => this.showAlbums())
+      }
       Column({ space: 4 }) {
-        Text(this.tab === 0 ? '照片' : this.tab === 1 ? '视频' : this.tab === 2 ? '回忆' : '手机备份')
-          .fontColor($r('app.color.text_primary')).fontSize(this.headerHeight() < 480 ? 22 : 28).fontWeight(FontWeight.Bold)
-        if (this.library?.demo || this.tab === 3) {
+        Text(this.pageTitle())
+          .fontColor($r('app.color.text_primary')).fontWeight(FontWeight.Bold)
+          .minFontSize(16).maxFontSize(this.headerHeight() < 480 ? 22 : 28)
+          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        if (this.tab === ALBUMS) {
+          Text(this.album.id ? (this.album.count >= 0 ? this.album.count + ' 项' : '相册内容') :
+            this.library?.demo ? '离线演示   /   映日' : '群晖相册')
+            .fontColor($r('app.color.text_muted')).fontSize(13)
+        } else if (this.library?.demo || this.tab === 3) {
           Text(this.library?.demo ? '离线演示   /   映日' : '仅备份到个人空间')
             .fontColor($r('app.color.text_muted')).fontSize(13)
         } else {
           Row({ space: 5 }) {
             Text(this.team ? '共享空间' : '个人空间').fontSize(14).fontColor($r('app.color.brand_text'))
-            Image($r('app.media.ic_down')).width(14).fillColor($r('app.color.brand_text'))
+            SymbolGlyph($r('sys.symbol.chevron_down')).fontSize('13vp').fontColor([$r('app.color.brand_text')])
           }.height(23).onClick(() => {
             this.team = !this.team
             this.catalog = []
@@ -656,25 +712,28 @@ struct Index {
           .backgroundColor($r('app.color.warn_bg')).fontColor($r('app.color.warn_text')).fontSize(13)
           .onClick(() => this.changeTab(3))
       }
-      if (this.tab < 2) {
-        if (this.search) { this.action($r('app.media.nav_close'), '收起搜索', () => this.hideSearch()) }
-        else { this.action($r('app.media.ic_search'), '搜索与筛选', () => { this.search = true }) }
+      if (this.showingItems()) {
+        if (this.search) { this.action($r('sys.symbol.xmark'), '收起搜索', () => this.hideSearch()) }
+        else { this.action($r('sys.symbol.magnifyingglass'), '搜索与筛选', () => { this.search = true }) }
       }
-      if (this.tab < 2 && !this.library?.demo) {
-        this.action($r('app.media.nav_reload'), '刷新', () => this.reset(this.search))
+      if ((this.tab < 2 || this.tab === ALBUMS) && !this.library?.demo) {
+        this.action($r('sys.symbol.arrow_clockwise'), '刷新', () => {
+          if (this.tab === ALBUMS && !this.album.id) this.albumRevision++
+          else this.reset(this.search)
+        })
       }
-      this.action($r('app.media.ic_settings'), '连接设置', () => { this.settings = true })
+      this.action($r('sys.symbol.gearshape'), '连接设置', () => { this.settings = true })
     }.width('100%').padding({ left: 19, right: 16, top: this.headerHeight() < 480 ? 5 : 16, bottom: 8 })
   }
 
   @Builder
   bottomBar() {
     Divider().color($r('app.color.divider')).strokeWidth(1)
-    Row() { this.destinations() }.width('100%').height(60).backgroundColor($r('app.color.bg_surface'))
+    Row() { this.destinations() }.width('100%').height(60).backgroundColor($r('app.color.bg_page'))
   }
 
   private coverHeight(): number {
-    const search = this.search ? (this.tab === 1 || this.inlineSearch() ? 77 : 117) : 0
+    const search = this.search ? (this.tab !== 0 || this.inlineSearch() ? 77 : 117) : 0
     return this.headerHeight() - (this.headerHeight() < 480 ? 140 : 170) - search
   }
 
@@ -688,7 +747,7 @@ struct Index {
           this.topArea()
           if (this.search) { this.searchBox() }
           if (this.coverHeight() >= 92) {
-            if (this.tab < 2 && this.filtered.length) {
+            if (this.showingItems() && this.filtered.length) {
               ForEach([this.filtered[0]], (f: Frame) => {
                 Column() {
                   MemoryCover({ library: this.library, frame: f })
@@ -718,8 +777,13 @@ struct Index {
           if (this.search) { this.searchBox() }
         }
         Column() {
+          if (this.tab === ALBUMS) {
+            Albums({ library: this.library, revision: this.albumRevision, visible: !this.album.id,
+              open: (album: PhotoAlbum) => { this.album = album; this.reset() },
+              expired: () => this.promptReauth('albums') })
+          }
           if (this.tab === 3) {
-            BackupPane({ queue: this.queue, albumsEnabled: this.supportsAlbums, state: this.transfer,
+            BackupPane({ queue: this.queue, showHistory: $showHistory, albumsEnabled: this.supportsAlbums, state: this.transfer,
               targetHost: this.host, targetUser: this.account, demo: this.library?.demo ?? false })
           } else if (this.tab === 2) {
             Desk({
@@ -736,11 +800,11 @@ struct Index {
               onToggle: (f: Frame, quiet?: boolean) => this.toggle(f, quiet ?? false),
               onSessionExpired: () => this.promptReauth('desk')
             })
-          } else {
+          } else if (this.showingItems()) {
             ForEach([this.generation], (n: number) => {
               Timeline({ library: this.library!, frames: this.filtered, clips: this.tab === 1, more: this.more, loading: this.loading,
                 search: this.search, error: this.error, empty: this.search ? '没有匹配项，试试其他关键词' :
-                  this.tab === 1 ? '这个空间还没有视频' : '这个空间还没有照片或视频',
+                  this.tab === ALBUMS ? '这个相册还没有照片或视频' : this.tab === 1 ? '这个空间还没有视频' : '这个空间还没有照片或视频',
                 onOpen: (i: number) => { this.active = i }, onMore: () => this.load() })
             }, (n: number) => String(n))
           }
@@ -748,7 +812,7 @@ struct Index {
         if (!this.folded() && !this.rail()) { this.bottomBar() }
       }.flexGrow(1).flexBasis(0).width(this.hinge.top ? '100%' : undefined)
         .height(this.hinge.top ? undefined : '100%')
-    }.width('100%').height('100%').backgroundColor($r('app.color.bg_secondary'))
+    }.width('100%').height('100%').backgroundColor($r('app.color.bg_page'))
   }
 
   @Builder
@@ -772,7 +836,7 @@ struct Index {
             Button(name).layoutWeight(1).height(46)
               .backgroundColor(this.team === (i === 1) ? $r('app.color.brand_accent') : $r('app.color.bg_chip'))
               .fontColor(this.team === (i === 1) ? $r('app.color.brand_on_accent') : $r('app.color.brand_text')).fontSize(15)
-              .onClick(() => { this.catalog = []; this.team = i === 1; this.tab = 0; this.diagOpen = false; this.settings = false; this.reset() })
+              .onClick(() => { this.catalog = []; this.team = i === 1; this.tab = 0; this.showHistory = false; this.album = new PhotoAlbum(); this.diagOpen = false; this.settings = false; this.reset() })
           })
         }.width('100%')
       }
@@ -833,11 +897,11 @@ struct Index {
       }
       this.note('浏览与备份', '浏览只读，确认备份后才会写入个人空间。不会删除或覆盖原件。浏览缓存最多 120 MB，密码与登录会话仅在内存中使用。')
       if (!this.library?.demo) {
-        this.note('手选备份记录', '本机仅保留最近一次确认的清单，包含文件名、大小、核对标识、结果和目标路径。不会保存图库临时授权。')
+        this.note('本机备份记录', '按当前连接保留已校验的文件版本、名称、大小、动态状态、时间和目标路径，另存最近一批手选清单供重试。不会保存图库临时授权。')
       }
       this.note('桌面精选', '单独保留最多 24 张预览。退出登录或切换账号会清除精选，并清空桌面卡片。')
       this.note(this.library?.demo ? '退出演示' : '撤回同意与退出登录', this.library?.demo ?
-        '退出后可连接群晖。演示不会上传文件。' : '确认退出即撤回本次联网同意，并清除本机备份清单和进度、视频标记和桌面精选。下次登录可重新选择。正在发送的文件可能已写入群晖。')
+        '退出后可连接群晖。演示不会上传文件。' : '确认退出即撤回本次联网同意，并清除本机备份记录和进度、视频标记和桌面精选。下次登录可重新选择。正在发送的文件可能已写入群晖。')
       Button(this.library?.demo ? '退出演示，连接群晖' : '退出登录并清除本机记录')
         .backgroundColor($r('app.color.bg_chip')).fontColor($r('app.color.brand_text')).width('100%').height(50).fontSize(15)
         .onClick(() => this.requestLeave())
@@ -848,7 +912,7 @@ struct Index {
   @Builder
   settingsTitle() {
     Row({ space: 14 }) {
-      this.action($r('app.media.nav_back'), '返回', () => { this.diagOpen = false; this.settings = false })
+      this.action($r('sys.symbol.arrow_left'), '返回', () => { this.diagOpen = false; this.settings = false })
       Text('连接与隐私').fontColor($r('app.color.text_primary')).fontWeight(FontWeight.Bold).fontSize(23)
     }.width('100%')
   }
@@ -890,6 +954,11 @@ struct Index {
 
   build() {
     Stack() {
+      // Only the page background extends under system bars. Controls stay in the safe area.
+      Column().width('100%').height('100%').backgroundColor($r('app.color.bg_page'))
+        .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM,
+          SafeAreaEdge.START, SafeAreaEdge.END])
+        .hitTestBehavior(HitTestMode.None)
       if (this.decision) {
         ConfirmConnection({ step: this.decision, fromIp: this.previous?.ip ?? '', toIp: this.ip.trim(),
           answer: (choice: string) => this.answer(choice) })
@@ -905,7 +974,7 @@ struct Index {
         }
         if (this.active >= 0) {
           Viewer({ library: this.library!, frames: this.single.length ? this.single : this.filtered,
-            initial: this.active, picks: this.selected, canLoad: this.tab < 2 && this.more && !this.search,
+            initial: this.active, picks: this.selected, canLoad: this.showingItems() && this.more && !this.search,
             hinge: this.hinge, screenHeight: this.heightVp, screenWidth: this.widthVp,
             continuous: this.tab === 1, onClose: () => this.dismiss(), onNextPage: () => this.load(),
             onToggle: (f: Frame) => this.toggle(f) })

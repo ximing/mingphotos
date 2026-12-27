@@ -1,6 +1,6 @@
 import { common } from '@kit.AbilityKit'
 import { fileIo as fs, fileUri } from '@kit.CoreFileKit'
-import { Frame, Photos, isImage, movieOffset, sampleFrames, Batch, PAGE_SIZE } from './Library'
+import { Frame, Photos, isImage, movieOffset, sampleFrames, Batch, AlbumPage, PhotoAlbum, PAGE_SIZE } from './Library'
 import { Wire, RequestCanceledError } from './Wire'
 import type { Cancelable } from './Wire'
 import { byDate } from './Dates'
@@ -299,6 +299,37 @@ export class Library {
       .slice(offset, offset + PAGE_SIZE)
     b.count = b.frames.length
     return b
+  }
+
+  private sampleAlbum(id: number): Frame[] {
+    if (id === 1) return this.sample.slice(0, 3)
+    if (id === 2) return this.sample.slice(3)
+    return id === 3 ? this.sample.slice() : []
+  }
+
+  async albums(shared: boolean, offset: number): Promise<AlbumPage> {
+    if (this.api) return this.api.albums(shared, offset)
+    const page = new AlbumPage()
+    if (offset) return page
+    for (const id of shared ? [1, 2] : [3]) {
+      const album = new PhotoAlbum()
+      const frames = this.sampleAlbum(id)
+      album.id = id
+      album.name = ['海边假日', '林间漫步', '一年四季'][id - 1]
+      album.count = frames.length
+      album.cover = frames[frames.length - 1]
+      page.albums.push(album)
+    }
+    page.count = page.albums.length
+    return page
+  }
+
+  async albumItems(id: number, offset: number): Promise<Batch> {
+    if (this.api) return this.api.albumItems(id, offset)
+    const page = new Batch()
+    page.frames = this.sampleAlbum(id).slice(offset, offset + PAGE_SIZE)
+    page.count = page.frames.length
+    return page
   }
 
   async dates(team: boolean, ranges: TimeWindow[], offset: number = 0): Promise<Batch> {

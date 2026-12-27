@@ -251,11 +251,11 @@ struct Still {
           })
       }
       if (this.waiting) {
-        LoadingProgress().width(32).height(32).color(Color.White)
+        LoadingProgress().width(32).height(32).color($r('app.color.brand_accent'))
       }
       if (this.error) {
-        Text(this.error).padding(14).fontColor(Color.White).fontSize(14)
-          .backgroundColor('#B8152222').borderRadius(12).onClick(() => this.refresh())
+        Text(this.error).padding(14).fontColor($r('app.color.error_text')).fontSize(14)
+          .backgroundColor($r('app.color.bg_surface')).borderRadius(12).onClick(() => this.refresh())
       }
     }.width('100%').height('100%').clip(true)
       .onAreaChange((_: Area, area: Area) => {
@@ -360,10 +360,10 @@ export struct Viewer {
   }
 
   @Builder
-  round(icon: Resource, label: string, action: () => void) {
+  round(icon: Resource, label: string, action: () => void, liked: boolean = false) {
     Button({ type: ButtonType.Circle }) {
-      Image(icon).width(22).height(22)
-    }.width(44).height(44).backgroundColor('#1DF0FFFF').accessibilityText(label)
+      SymbolGlyph(icon).fontSize('22vp').fontColor([liked ? $r('app.color.favorite') : $r('app.color.brand_text')])
+    }.width(44).height(44).backgroundColor($r('app.color.bg_chip')).accessibilityText(label)
       .onClick(action)
   }
 
@@ -376,27 +376,27 @@ export struct Viewer {
     Button(label === 'auto' ? (this.auto ? '连续播放已开' : '连续播放') :
       label === 'full' ? (this.full ? '查看预览' : '查看原图') :
       label === 'pick' ? (this.chosen() ? '已加入桌面精选' : '加入桌面精选') : label)
-      .fontColor(this.highlight(label) ? '#96EAD1' : '#EFF6F4').fontSize(13)
-      .backgroundColor(this.highlight(label) ? '#19463F' : '#22302E').height(38).onClick(action)
+      .fontColor(this.highlight(label) ? $r('app.color.brand_on_accent') : $r('app.color.brand_text')).fontSize(13)
+      .backgroundColor(this.highlight(label) ? $r('app.color.brand_accent') : $r('app.color.bg_chip')).height(38).onClick(action)
   }
 
   build() {
     Column() {
       Row() {
-        this.round($r('app.media.ic_back'), '返回', this.onClose)
+        this.round($r('sys.symbol.arrow_left'), '返回', this.onClose)
         if (!this.current().video() && (this.hinge.left || this.screenWidth) >= 360) {
           Blank().width(44)
         }
         Column({ space: 4 }) {
-          Text(day(this.current().stamp)).fontSize(16).fontWeight(FontWeight.Medium).fontColor('#FFFFFF')
+          Text(day(this.current().stamp)).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary'))
             .maxLines(1).minFontSize(12).maxFontSize(16)
           Text(clock(this.current().stamp) + '  ·  ' + (this.at + 1) + ' / ' + this.frames.length)
-            .fontColor('#A7B7B3').fontSize(12)
+            .fontColor($r('app.color.text_secondary')).fontSize(12)
         }.layoutWeight(1)
-        this.round($r('app.media.ic_info'), '查看详情', () => { this.details = !this.details })
+        this.round($r('sys.symbol.info_circle'), '查看详情', () => { this.details = !this.details })
         if (!this.current().video()) {
-          if (this.chosen()) { this.round($r('app.media.ic_liked'), '移出桌面精选', () => this.onToggle(this.current())) }
-          else { this.round($r('app.media.ic_heart'), '加入桌面精选', () => this.onToggle(this.current())) }
+          if (this.chosen()) { this.round($r('sys.symbol.heart_fill'), '移出桌面精选', () => this.onToggle(this.current()), true) }
+          else { this.round($r('sys.symbol.heart'), '加入桌面精选', () => this.onToggle(this.current())) }
         }
       }.padding({ left: 12, right: this.hinge.left ? this.screenWidth - this.hinge.left + 12 : 12 })
         .height(this.screenHeight < 480 ? 48 : 62).width('100%')
@@ -416,10 +416,10 @@ export struct Viewer {
                   screenWidth: this.screenWidth,
                   screenHeight: this.screenHeight
                 })
-                if (f.video() || f.kind === 'live') {
+                if (f.video()) {
                   Button({ type: ButtonType.Circle }) {
-                    Image($r('app.media.ic_play')).width(25)
-                  }.height(62).width(62).backgroundColor('#79071616').accessibilityText('播放')
+                    SymbolGlyph($r('sys.symbol.play_fill')).fontSize('25vp').fontColor([$r('app.color.brand_on_accent')])
+                  }.height(62).width(62).backgroundColor($r('app.color.brand_accent')).accessibilityText('播放')
                     .onClick(() => { this.playing = true })
                 }
               }
@@ -430,7 +430,7 @@ export struct Viewer {
           .onChange((i: number) => this.choose(i))
         Column({ space: 8 }) {
           if (this.details || this.hinge.left || this.hinge.top) {
-            Text(this.metadata()).fontSize(13).fontColor('#AAE2D2').maxLines(2).textAlign(TextAlign.Center)
+            Text(this.metadata()).fontSize(13).fontColor($r('app.color.brand_text')).maxLines(2).textAlign(TextAlign.Center)
           }
           if (this.slots() >= 2 && this.frames.length > 1) {
             Row({ space: 6 }) {
@@ -438,19 +438,19 @@ export struct Viewer {
                 Stack() {
                   Thumb({ library: this.library, item: this.frames[index], compact: true })
                 }.width(46).height(46).opacity(index === this.at ? 1 : 0.62).borderRadius(9)
-                  .border({ width: index === this.at ? 2 : 0, color: '#AFE9D8' }).clip(true)
+                  .border({ width: index === this.at ? 2 : 0, color: $r('app.color.brand_accent') }).clip(true)
                   .onClick(() => this.swipe.changeIndex(index, false))
               }, (i: number) => this.frames[i].key())
             }.height(48)
           }
           if ((this.hinge.left || (this.hinge.top && this.screenHeight - this.hinge.bottom >= 255)) && this.frames.length > 1) {
             Row({ space: 24 }) {
-              this.round($r('app.media.ic_left'), '上一项', (): void => { this.swipe.showPrevious() })
-              Text((this.at + 1) + ' / ' + this.frames.length).fontColor('#DDE8E5').fontSize(14)
-              this.round($r('app.media.ic_right'), '下一项', (): void => { this.swipe.showNext() })
+              this.round($r('sys.symbol.chevron_left'), '上一项', (): void => { this.swipe.showPrevious() })
+              Text((this.at + 1) + ' / ' + this.frames.length).fontColor($r('app.color.text_secondary')).fontSize(14)
+              this.round($r('sys.symbol.chevron_right'), '下一项', (): void => { this.swipe.showNext() })
             }
           }
-          Text(this.current().name).fontSize(13).fontColor('#A7B7B3').maxLines(1)
+          Text(this.current().name).fontSize(13).fontColor($r('app.color.text_secondary')).maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
           Scroll() {
             Row({ space: 9 }) {
@@ -492,6 +492,6 @@ export struct Viewer {
           })
           .justifyContent(FlexAlign.Center).flexShrink(0)
       }.layoutWeight(1).width('100%')
-    }.width('100%').height('100%').backgroundColor('#0C1314')
+    }.width('100%').height('100%').backgroundColor($r('app.color.bg_page'))
   }
 }

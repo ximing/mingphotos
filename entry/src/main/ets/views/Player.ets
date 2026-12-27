@@ -243,18 +243,18 @@ export struct Player {
       XComponent({ id: 'player' + this.item.key(), type: XComponentType.SURFACE, controller: this.control })
         .onLoad(() => { this.start() })
         .onDestroy(() => this.release())
-        .width('100%').height('100%').backgroundColor(Color.Black)
+        .width('100%').height('100%').backgroundColor($r('app.color.bg_page'))
       if (this.state === 'loading') {
         Column({ space: 14 }) {
-          LoadingProgress().color(Color.White).width(34).height(34)
-          Text(this.embedded ? '正在检查原图中的短片' : '正在载入…').fontSize(13).fontColor('#D4DBDB')
+          LoadingProgress().color($r('app.color.brand_accent')).width(34).height(34)
+          Text(this.embedded ? '正在检查原图中的短片' : '正在载入…').fontSize(13).fontColor($r('app.color.text_primary'))
         }.width('100%').height('100%').justifyContent(FlexAlign.Center)
       } else if (this.message) {
         Column({ space: 18 }) {
-          Text(this.message).fontSize(14).fontColor('#D4DBDB').textAlign(TextAlign.Center)
+          Text(this.message).fontSize(14).fontColor($r('app.color.text_primary')).textAlign(TextAlign.Center)
           Row({ space: 16 }) {
-            Button('返回封面').backgroundColor('#303839').onClick(() => this.onExit())
-            Button('重试').backgroundColor('#236964').onClick(() => {
+            Button('返回封面').fontColor($r('app.color.brand_text')).backgroundColor($r('app.color.bg_chip')).onClick(() => this.onExit())
+            Button('重试').fontColor($r('app.color.brand_on_accent')).backgroundColor($r('app.color.brand_accent')).onClick(() => {
               this.alternative = false
               this.pendingSeek = 0
               this.start()
@@ -266,16 +266,16 @@ export struct Player {
           if (this.item.video()) {
             Scroll() {
               Row({ space: 9 }) {
-                Button('记住这一刻').fontSize(13).height(33).fontColor('#D7FFF1').backgroundColor('#BB235B4B')
+                Button('记住这一刻').fontSize(13).height(33).fontColor($r('app.color.brand_text')).backgroundColor($r('app.color.bg_chip_active'))
                   .onClick(() => this.mark(Math.floor(Math.min(this.playhead, Math.max(0, this.length - 1)) / 1000), false))
                 ForEach(this.marks, (s: number) => {
                   Row({ space: 5 }) {
-                    Button('▶ ' + duration(s)).fontSize(12).height(32).fontColor('#FBEFD4').backgroundColor(Color.Transparent)
+                    Button('▶ ' + duration(s)).fontSize(12).height(32).fontColor($r('app.color.text_primary')).backgroundColor(Color.Transparent)
                       .onClick(() => this.jump(s)).accessibilityText('从标记前 3 秒开始回放 ' + duration(s))
-                    Button({ type: ButtonType.Circle }) { Image($r('app.media.ic_close')).width(13) }
+                    Button({ type: ButtonType.Circle }) { SymbolGlyph($r('sys.symbol.xmark')).fontSize('13vp').fontColor([$r('app.color.brand_text')]) }
                       .width(30).height(30).backgroundColor(Color.Transparent).margin({ right: 2 })
                       .accessibilityText('移除标记 ' + duration(s)).onClick(() => this.mark(s, true))
-                  }.backgroundColor('#B71D2B2D').borderRadius(18)
+                  }.backgroundColor($r('app.color.bg_surface')).borderRadius(18)
                 }, (s: number) => String(s))
               }.padding({ left: 14, right: 14 })
             }.scrollable(ScrollDirection.Horizontal).align(Alignment.Start).width('100%').height(41).scrollBar(BarState.Off)
@@ -283,18 +283,18 @@ export struct Player {
           Row({ space: 8 }) {
             Blank()
             Button(this.speedLabels[this.speedIndex])
-              .fontSize(12).height(30).fontColor('#FBEFD4').backgroundColor('#B71D2B2D')
+              .fontSize(12).height(30).fontColor($r('app.color.text_primary')).backgroundColor($r('app.color.bg_surface'))
               .padding({ left: 10, right: 10 })
               .accessibilityText('切换播放倍速，当前 ' + this.speedLabels[this.speedIndex])
               .onClick(() => this.cycleSpeed())
             Button(this.muted ? '已静音' : '声音')
-              .fontSize(12).height(30).fontColor(this.muted ? '#FFAB85' : '#FBEFD4').backgroundColor('#B71D2B2D')
+              .fontSize(12).height(30).fontColor(this.muted ? $r('app.color.brand_accent') : $r('app.color.text_primary')).backgroundColor($r('app.color.bg_surface'))
               .padding({ left: 10, right: 10 })
               .accessibilityText(this.muted ? '取消静音' : '静音')
               .onClick(() => this.toggleMute())
             if (this.item.video() && !this.item.sample && !this.embedded) {
               Button(this.alternative ? '流畅流' : '原画')
-                .fontSize(12).height(30).fontColor('#D7FFF1').backgroundColor('#B71D2B2D')
+                .fontSize(12).height(30).fontColor($r('app.color.brand_text')).backgroundColor($r('app.color.bg_surface'))
                 .padding({ left: 10, right: 10 })
                 .accessibilityText('切换视频清晰度，当前 ' + (this.alternative ? '流畅流' : '原画'))
                 .onClick(() => this.switchStream())
@@ -302,12 +302,13 @@ export struct Player {
           }.width('100%').padding({ left: 14, right: 14 })
           Row({ space: 6 }) {
             Button({ type: ButtonType.Circle }) {
-              Image(this.state === 'playing' ? $r('app.media.ic_pause') : $r('app.media.ic_play')).width(21)
+              SymbolGlyph(this.state === 'playing' ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
+                .fontSize('21vp').fontColor([$r('app.color.brand_text')])
             }.width(42).height(42).backgroundColor(Color.Transparent)
             .accessibilityText(this.state === 'playing' ? '暂停' : '播放').onClick(() => this.switchState())
-            Text(duration(this.playhead / 1000)).fontSize(12).fontColor('#FFFFFF')
+            Text(duration(this.playhead / 1000)).fontSize(12).fontColor($r('app.color.text_primary'))
             Slider({ value: this.playhead, min: 0, max: Math.max(1, this.length), step: 100 })
-              .layoutWeight(1).selectedColor('#FFAB85').trackColor('#70FFFFFF')
+              .layoutWeight(1).selectedColor($r('app.color.brand_accent')).trackColor($r('app.color.bg_surface_soft'))
               .blockSize({ width: 13, height: 13 })
               .onChange((v: number, mode: SliderChangeMode) => {
                 this.sliding = mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving
@@ -316,12 +317,12 @@ export struct Player {
                   try { this.player?.seek(v, media.SeekMode.SEEK_CLOSEST) } catch (_) {}
                 }
               })
-            Text(duration(this.length / 1000)).fontSize(12).fontColor('#FFFFFF')
+            Text(duration(this.length / 1000)).fontSize(12).fontColor($r('app.color.text_primary'))
             Button({ type: ButtonType.Circle }) {
-              Image($r('app.media.ic_close')).width(17)
+              SymbolGlyph($r('sys.symbol.xmark')).fontSize('17vp').fontColor([$r('app.color.brand_text')])
             }.width(38).height(38).backgroundColor(Color.Transparent).accessibilityText('返回封面')
             .onClick(() => this.onExit())
-          }.width('100%').height(62).padding({ left: 10, right: 10 }).backgroundColor('#B0101516')
+          }.width('100%').height(62).padding({ left: 10, right: 10 }).backgroundColor($r('app.color.bg_page'))
         }.width('100%')
       }
     }.width('100%').height('100%')

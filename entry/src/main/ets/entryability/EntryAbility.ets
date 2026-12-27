@@ -24,22 +24,28 @@ export default class EntryAbility extends UIAbility {
     if (!this.mainWindow) return
     const isDark = colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK
     try {
+      const content = isDark ? '#E7F0ED' : '#173834'
       this.mainWindow.setWindowSystemBarProperties({
-        statusBarContentColor: isDark ? '#FFFFFF' : '#173834'
+        statusBarColor: '#00000000',
+        navigationBarColor: '#00000000',
+        statusBarContentColor: content,
+        navigationBarContentColor: content
       }).catch(() => {})
     } catch (_) {}
   }
 
-  onForeground(): void { AppStorage.setOrCreate('foreground', true) }
+  onForeground(): void {
+    this.applySystemBar(this.context.config.colorMode)
+    AppStorage.setOrCreate('foreground', true)
+  }
 
   onBackground(): void { AppStorage.setOrCreate('foreground', false) }
 
   onWindowStageCreate(stage: window.WindowStage): void {
     try {
-      stage.getMainWindow().then((win: window.Window) => {
-        this.mainWindow = win
-        this.applySystemBar(this.context.config.colorMode)
-      }).catch(() => {})
+      this.mainWindow = stage.getMainWindowSync()
+      this.mainWindow.setWindowLayoutFullScreen(true).catch(() => {})
+      this.applySystemBar(this.context.config.colorMode)
     } catch (_) {}
     try { stage.loadContent('pages/Index') } catch (_) {}
   }
@@ -49,6 +55,6 @@ export default class EntryAbility extends UIAbility {
   }
 
   onConfigurationUpdate(newConfig: Configuration): void {
-    this.applySystemBar(newConfig.colorMode)
+    this.applySystemBar(newConfig.colorMode ?? this.context.config.colorMode)
   }
 }

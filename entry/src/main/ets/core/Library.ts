@@ -5,6 +5,7 @@ export interface PhotoRow {
   filename: string
   time: number
   type: string
+  owner_user_id?: number
   folder_id?: number
   filesize?: number
   additional?: PhotoDetails
@@ -23,6 +24,28 @@ interface Thumbnail {
 }
 interface Resolution { width: number; height: number }
 interface VideoInfo { duration?: number; duration_ms?: number }
+
+// Albums are account-wide. Unlike a timeline, one album can include items
+// from both spaces. Never infer the item namespace from the active timeline.
+interface AlbumRow {
+  id: number
+  name?: string
+  item_count?: number
+  additional?: PhotoDetails
+}
+
+export class PhotoAlbum {
+  id: number = 0
+  name: string = ''
+  count: number = -1
+  cover?: Frame
+}
+
+export class AlbumPage {
+  albums: PhotoAlbum[] = []
+  count: number = 0
+  more: boolean = false
+}
 
 export class Frame {
   id: number = 0
@@ -295,6 +318,72 @@ export class Photos {
   }
 
   private prefix(team: boolean): string { return team ? 'SYNO.FotoTeam.' : 'SYNO.Foto.' }
+
+  private async albumRows(args: Record<string, string>): Promise<PhotoRow[]> {
+    const reply = await this.wire.post(this.url, this.headers(), form(args))
+    if (!reply.success) {
+      const code = reply.error?.code ?? 0
+      if ([106, 107, 119].includes(code)) throw new SessionExpiredError(explain(code, false))
+      if ([105, 803].includes(code)) throw new Error('没有查看权限，请检查相册是否仍在共享')
+      throw new Error(explain(code, false))
+    }
+    const rows = reply.data?.list
+    if (!Array.isArray(rows)) throw new Error('无法识别群晖返回的相册内容')
+    return rows
+  }
+
+  async albums(shared: boolean, offset: number): Promise<AlbumPage> {
+    const args: Record<string, string> = {
+      api: 'SYNO.Foto.Browse.Album', version: '2', method: 'list',
+      offset: String(offset), limit: String(PAGE_SIZE), additional: '["thumbnail"]'
+    }
+    if (shared) {
+      args['api'] = 'SYNO.Foto.Sharing.Misc'
+      args['method'] = 'list_shared_with_me_album'
+    }
+    const rows: AlbumRow[] = await this.albumRows(args)
+    const page = new AlbumPage()
+    page.count = rows.length
+    page.more = rows.length >= PAGE_SIZE
+    for (const row of rows) {
+      if (!row || !Number.isSafeInteger(row.id) || row.id <= 0) continue
+      const album = new PhotoAlbum()
+      album.id = row.id
+      album.name = typeof row.name === 'string' && row.name.trim() ? row.name.trim() : '相册 ' + row.id
+      const count = row.item_count ?? -1
+      if (Number.isSafeInteger(count) && count >= 0) album.count = count
+      const thumb = row.additional?.thumbnail
+      const unit = thumb?.unit_id ?? 0
+      if (Number.isSafeInteger(unit) && unit > 0 && typeof thumb?.cache_key === 'string' && thumb.cache_key) {
+        const cover = new Frame()
+        cover.id = unit
+        cover.unitId = unit
+        cover.cache = thumb.cache_key
+        cover.name = album.name
+        album.cover = cover
+      }
+      page.albums.push(album)
+    }
+    return page
+  }
+
+  async albumItems(albumId: number, offset: number): Promise<Batch> {
+    if (!Number.isSafeInteger(albumId) || albumId <= 0) throw new Error('无效的相册，请刷新后重试')
+    // list_with_filter does not scope results to an album. Never retry as an unfiltered timeline.
+    const rows = await this.albumRows({
+      api: 'SYNO.Foto.Browse.Item', method: 'list', version: '2', album_id: String(albumId),
+      offset: String(offset), limit: String(PAGE_SIZE), sort_by: '"takentime"', sort_direction: '"desc"',
+      additional: '["thumbnail","resolution","video_meta"]'
+    })
+    const page = new Batch()
+    page.count = rows.length
+    page.more = rows.length >= PAGE_SIZE
+    for (const row of rows) {
+      if (!row || !Number.isSafeInteger(row.id) || row.id <= 0 || typeof row.filename !== 'string') continue
+      page.frames.push(frameFrom(row, row.owner_user_id === 0))
+    }
+    return page
+  }
 
   async list(team: boolean, videos: boolean, offset: number, id: number = 0): Promise<Batch> {
     const args: Record<string, string> = {

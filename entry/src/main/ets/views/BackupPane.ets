@@ -2,10 +2,69 @@ import { sizeLabel } from '../core/Discovery'
 import { BackupQueue, BackupRow, TransferView } from '../core/Queue'
 import { AssetAlbum } from '../core/Asset'
 import { two } from '../core/Library'
+import { Feed } from './Feed'
+
+@Component
+struct HistoryList {
+  queue?: BackupQueue
+  @Prop @Watch('reload') count: number = 0
+  @State private query: string = ''
+  @State private matches: number = 0
+  private source: Feed<BackupRow> = new Feed<BackupRow>()
+
+  aboutToAppear(): void { this.reload() }
+
+  reload(): void {
+    const rows = this.queue?.history(this.query) ?? []
+    this.matches = rows.length
+    this.source.update(rows)
+  }
+
+  private checked(row: BackupRow): string {
+    if (!row.verifiedAt) return '来自上次手选清单'
+    const date = new Date(row.verifiedAt)
+    return date.getFullYear() + '-' + two(date.getMonth() + 1) + '-' + two(date.getDate()) +
+      '  ' + two(date.getHours()) + ':' + two(date.getMinutes())
+  }
+
+  build() {
+    Column({ space: 12 }) {
+      TextInput({ text: this.query, placeholder: '按文件名查找备份记录' })
+        .fontSize(15).height(44).backgroundColor($r('app.color.bg_input'))
+        .fontColor($r('app.color.text_primary')).placeholderColor($r('app.color.text_muted'))
+        .caretColor($r('app.color.brand_accent')).onChange((text: string) => {
+          this.query = text
+          this.reload()
+        })
+      Text((this.query ? '匹配 ' + this.matches : '本机已备份 ' + this.count) + ' 项。记录显示校验时的结果。')
+        .fontSize(13).fontColor($r('app.color.text_muted')).width('100%')
+      List({ space: 10 }) {
+        LazyForEach(this.source, (row: BackupRow) => {
+          ListItem() {
+            Column({ space: 6 }) {
+              Text(row.name).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary'))
+              Text(this.checked(row) + (row.moving ? '  ·  动态照片' : '') + (row.bytes ? '  ·  ' + sizeLabel(row.bytes) : ''))
+                .fontSize(13).fontColor($r('app.color.brand_text'))
+              Text(row.targets.join('\n')).fontSize(12).lineHeight(18).fontColor($r('app.color.text_secondary'))
+            }.width('100%').alignItems(HorizontalAlign.Start).padding(15)
+              .borderRadius(15).backgroundColor($r('app.color.bg_surface'))
+          }
+        }, (row: BackupRow) => row.key + '-' + row.verifiedAt)
+        if (!this.matches) {
+          ListItem() {
+            Text(this.count ? '没有匹配的备份记录' : '照片或视频通过群晖校验后，会显示在这里。')
+              .width('100%').textAlign(TextAlign.Center).padding(30).fontSize(14).fontColor($r('app.color.text_muted'))
+          }
+        }
+      }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
+    }.width('100%').height('100%').constraintSize({ maxWidth: 840 }).padding(15)
+  }
+}
 
 @Component
 export struct BackupPane {
   queue?: BackupQueue
+  @Link showHistory: boolean
   @Prop state: TransferView = new TransferView()
   @Prop albumsEnabled: boolean = false
   @Prop demo: boolean = false
@@ -23,7 +82,7 @@ export struct BackupPane {
 
   private title(): string {
     switch (this.state.phase) {
-      case 'ready': return '待确认  ·  ' + this.state.total + ' 项'
+      case 'ready': return this.state.remaining ? '待备份  ·  ' + this.state.remaining + ' 项' : '所选文件均已备份'
       case 'running': return this.demo ? '正在演练' : '备份中'
       case 'failed': return '有一项需要重试'
       case 'paused': return '已暂停'
@@ -42,7 +101,7 @@ export struct BackupPane {
 
   private rowLabel(row: BackupRow): string {
     if (row.status === 'saved') return '已校验'
-    if (row.status === 'skipped') return '已存在'
+    if (row.status === 'skipped') return '已备份'
     if (row.status === 'failed') return '需重试'
     if (this.state.prior) return '待核对'
     return this.state.phase === 'ready' ? '待确认' : '待核对'
@@ -92,7 +151,7 @@ export struct BackupPane {
     this.hint('若系统低于 HarmonyOS 6.0.2，请选“全部照片与视频”或用户相册，或用手动选择。')
     ForEach(this.state.albums, (album: AssetAlbum, i: number) => {
       Row({space: 10}) {
-        Image($r('app.media.ic_picture')).width(21).height(21).fillColor($r('app.color.brand_text'))
+        SymbolGlyph($r('sys.symbol.picture')).fontSize('21vp').fontColor([$r('app.color.brand_text')])
         Text(album.name).fontColor($r('app.color.text_primary')).layoutWeight(1).fontSize(15).maxLines(2)
         Text(album.count + ' 项').fontSize(12).fontColor($r('app.color.text_muted'))
         Radio({value: String(i), group: 'mobile-album'}).checked(this.choice === i)
@@ -148,7 +207,7 @@ export struct BackupPane {
         }
       }
       if (this.state.prior && this.state.remaining > 0) {
-        this.hint('上次还有 ' + this.state.remaining + ' 项未确认完成。请重新选择清单中待核对和需重试的原件。')
+        this.hint('上次还有 ' + this.state.remaining + ' 项未完成。可以重选整批，也可以只选未完成的原件。')
         this.secondary('重选未完成的文件', () => this.pick(false, true))
       }
     }.width('100%').padding(12).backgroundColor($r('app.color.bg_surface_soft')).borderRadius(16)
@@ -158,9 +217,16 @@ export struct BackupPane {
   task() {
     Column({space: 14}) {
       Row({space: 10}) {
-        Image($r('app.media.ic_upload')).width(25).height(25)
+        SymbolGlyph($r('sys.symbol.cloud_and_arrow_up')).fontSize('25vp').fontColor([$r('app.color.brand_text')])
         Text(this.title()).fontSize(20).fontColor($r('app.color.text_primary')).fontWeight(FontWeight.Bold).layoutWeight(1)
       }.width('100%')
+      Row({ space: 10 }) {
+        SymbolGlyph($r('sys.symbol.clock')).fontSize('20vp').fontColor([$r('app.color.brand_text')])
+        Text('备份记录').fontSize(15).fontColor($r('app.color.text_primary')).layoutWeight(1)
+        Text(this.state.historyCount + ' 项').fontSize(14).fontColor($r('app.color.brand_text'))
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize('14vp').fontColor([$r('app.color.brand_text')])
+      }.width('100%').padding(13).borderRadius(14).backgroundColor($r('app.color.bg_surface_muted'))
+        .onClick(() => { this.showHistory = true })
       if (this.demo) {
         Text('演示时不读取图库，也不上传文件').fontSize(13).lineHeight(20).fontColor($r('app.color.warn_text'))
           .padding(10).width('100%').backgroundColor($r('app.color.warn_bg')).borderRadius(11)
@@ -180,12 +246,12 @@ export struct BackupPane {
         if (this.state.total && this.state.phase !== 'ready') {
           Row() {
             this.stat('已校验', 0)
-            this.stat('已存在', 1)
+            this.stat('已跳过', 1)
             this.stat('需重试', 2)
             this.stat('已发现', 3)
           }.width('100%').padding({top: 14, bottom: 14}).borderRadius(14).backgroundColor($r('app.color.bg_surface_muted'))
         }
-        if (this.state.phase === 'ready' && !this.demo) {
+        if (this.state.phase === 'ready' && this.state.remaining > 0 && !this.demo) {
           this.hint(this.state.selectedBytes > 0 ?
             '预计 ' + sizeLabel(this.state.selectedBytes) + (this.state.unknownSize ? '，部分文件或动态片段大小待导出后核对' : '') :
             '文件大小待导出后核对')
@@ -206,8 +272,10 @@ export struct BackupPane {
             .fontColor(this.state.failed ? $r('app.color.error_text') : $r('app.color.brand_text')).width('100%')
         }
         if (this.state.rows.length > 0 && this.state.phase !== 'running') { this.receipt() }
-        if (this.state.phase === 'ready' && !this.demo) {
-          this.hint('确认后仅保留本批手选记录。重名时先核对文件，已有原件会保留。')
+        if (this.state.phase === 'ready' && this.state.known > 0) {
+          this.secondary('重新核对所选原件', () => this.queue?.recheckSelection())
+        } else if (this.state.phase === 'ready' && !this.demo) {
+          this.hint('通过校验后会记入本机备份记录。重名时先核对内容，保留已有原件。')
         }
         if (this.free()) {
           this.primary(this.demo ? '选择 3 项演示素材' : '从图库选择照片和视频', () => this.pick())
@@ -215,7 +283,8 @@ export struct BackupPane {
         } else if (this.state.phase === 'running') {
           this.secondary('暂停', () => this.queue?.pause())
         } else {
-          this.primary(this.state.phase === 'ready' ? this.demo ? '开始演练' : '确认备份到群晖' :
+          this.primary(this.state.phase === 'ready' ?
+            !this.state.remaining ? '完成' : this.demo ? '开始演练' : '确认备份 ' + this.state.remaining + ' 项' :
             this.state.phase === 'failed' ? '重试并继续' : '继续', () => this.queue?.run())
           if (this.state.phase === 'failed' && this.state.manual && this.state.remaining > 1) {
             this.secondary('仅重试这一项', () => this.queue?.run(true))
@@ -223,8 +292,10 @@ export struct BackupPane {
           if (this.state.phase === 'failed' && (this.state.remaining > 1 || !this.state.manual)) {
             this.secondary('跳过此项，继续其余文件', () => this.queue?.skipFailed())
           }
-          this.secondary(!this.state.manual && this.state.automatic && this.state.phase !== 'ready' ? '取消任务并关闭自动备份' : '取消任务',
-            () => this.queue?.cancel())
+          if (this.state.phase !== 'ready' || this.state.remaining > 0) {
+            this.secondary(!this.state.manual && this.state.automatic && this.state.phase !== 'ready' ? '取消任务并关闭自动备份' : '取消任务',
+              () => this.queue?.cancel())
+          }
         }
         if (this.state.recent.length && (!this.state.rows.length || this.state.phase === 'running')) {
           Divider().color($r('app.color.divider'))
@@ -250,7 +321,7 @@ export struct BackupPane {
       if (!this.albumsEnabled) {
         Text('系统选择器').fontSize(17).fontColor($r('app.color.text_primary')).fontWeight(FontWeight.Bold)
         this.hint('每次最多选 50 项。只读取你选中的内容，动态照片和配套短片会一起备份。')
-        this.hint('此版本不自动读取整个相册。如要备份新照片，请再次选择后确认。')
+        this.hint('下次可重复选择同一批照片，映日会跳过本机已备份的版本。需要检查群晖原件时，选择「重新核对所选原件」。')
       } else {
       Text('前台自动备份').fontSize(17).fontColor($r('app.color.text_primary')).fontWeight(FontWeight.Bold)
       if (this.state.automatic) {
@@ -282,6 +353,15 @@ export struct BackupPane {
   }
 
   build() {
+    if (this.showHistory) {
+      HistoryList({ queue: this.queue, count: this.state.historyCount })
+    } else {
+      this.controls()
+    }
+  }
+
+  @Builder
+  controls() {
     Scroll() {
       Flex({direction: this.wide ? FlexDirection.Row : FlexDirection.Column, alignItems: ItemAlign.Start}) {
         Column() { this.task() }.width(this.wide ? '57%' : '100%').flexShrink(0)

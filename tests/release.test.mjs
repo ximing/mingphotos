@@ -50,7 +50,16 @@ const root='/home/Photos/MobileBackup/映日/2026/05/'
 function fixture(selected=refs.slice(0,3)){
   const h={selected,calls:[],remote:new Set(),cfg:new BackupConfig(),fail:'',writable:true}
   h.cfg.owner='a'
+  const records=new Map()
   const port={
+    history:{
+      read(){return records.get(h.owner)??[]},
+      append(r){
+        if(h.recordFailure) throw new Error('no space')
+        if(!records.has(h.owner)) records.set(h.owner,[])
+        records.get(h.owner).push(structuredClone(r))
+      }
+    },
     pick:async()=>h.selected,
     wireless:()=>true, close(){}, release(){},
     store(cfg){
@@ -72,6 +81,7 @@ function fixture(selected=refs.slice(0,3)){
   }
   h.open=(owner='a')=>{
     h.q?.close()
+    h.owner=owner
     h.q=new BackupQueue(port,forOwner(h.cfg,owner),v=>{h.v=v})
     h.q.check()
   }
@@ -79,7 +89,7 @@ function fixture(selected=refs.slice(0,3)){
   return h
 }
 
-test('1,000 hand-picked items in 20 batches, each confirmed separately, keep only the last receipt',async()=>{
+test('1,000 hand-picked items in 20 batches, retain verified history across 20 restarts and only the latest retry list',async()=>{
   const h=fixture()
   for(let i=0;i<1000;i+=50){
     h.selected=refs.slice(i,i+50)
@@ -100,6 +110,16 @@ test('1,000 hand-picked items in 20 batches, each confirmed separately, keep onl
   }
   assert.equal(h.remote.size,1000)
   assert.equal(h.calls.length,1000)
+  assert.equal(h.v.historyCount,1000)
+  h.selected=refs.slice(0,50)
+  await h.q.pick()
+  assert.equal(h.v.known,50)
+  assert.equal(h.v.remaining,0)
+  assert.equal(h.v.selectedBytes,0)
+  await h.q.run()
+  assert.equal(h.calls.length,1000)
+  assert.equal(h.q.history('dji_').length,100)
+  assert.doesNotMatch(JSON.stringify(h.q.history()),/file:|staging|private/)
 })
 
 test('restart after failure needs an exact re-selection and new confirmation, even after a mismatch',async()=>{
@@ -218,4 +238,89 @@ test('unconfirmed batches and initial storage failure leave previous receipts an
   h.writable=true
   await h.q.run()
   assert.equal(h.calls.length,5)
+})
+
+test('mixed reselection resumes from the first unfinished version and new edits are exported', async () => {
+  const h=fixture()
+  h.fail=refs[1].name
+  await h.q.pick()
+  await h.q.run()
+  h.open()
+  assert.equal(h.v.historyCount,1)
+  assert.equal(h.v.remaining,2)
+  h.selected=refs.slice(0,4)
+  h.fail=''
+  await h.q.pick()
+  assert.equal(h.v.known,1)
+  assert.equal(h.v.remaining,3)
+  assert.equal(h.v.selectedBytes,refs.slice(1,4).reduce((sum,r)=>sum+r.size,0))
+  await h.q.run()
+  assert.deepEqual(h.calls,[refs[0].name,refs[1].name,...refs.slice(1,4).map(r=>r.name)])
+  h.open()
+  h.selected=[{...refs[0],key:'edited'},refs[1]]
+  await h.q.pick()
+  assert.equal(h.v.known,1)
+  await h.q.run()
+  assert.equal(h.v.historyCount,5)
+  assert.equal(h.calls.at(-1),refs[0].name)
+  h.open('other')
+  assert.equal(h.v.historyCount,0)
+  await h.q.pick()
+  assert.equal(h.v.known,0)
+})
+
+test('only verified whole pairs survive migration; a forced check can repair a missing remote', async () => {
+  const h=fixture([refs[1]])
+  h.cfg.manual=[{key:refs[1].key,name:refs[1].name,bytes:refs[1].size,moving:false,status:'skipped',targets:[root+refs[1].name]},
+    {key:'partial',name:'live.jpg',bytes:10,moving:true,status:'saved',targets:[root+'live.jpg']},
+    {key:'failed',name:'lost.jpg',bytes:10,moving:false,status:'failed',targets:[root+'lost.jpg']}]
+  h.open()
+  assert.equal(h.v.historyCount,1)
+  await h.q.pick()
+  assert.equal(h.v.known,1)
+  h.q.recheckSelection()
+  assert.equal(h.v.known,0)
+  assert.equal(h.v.remaining,1)
+  assert.equal(h.calls.length,0)
+  await h.q.run()
+  assert.deepEqual(h.calls,[refs[1].name])
+  assert.equal(h.q.history().length,1)
+  assert.ok(h.q.history()[0].verifiedAt>0)
+})
+
+test('history write failure stops before the next export, without claiming the failed revision', async () => {
+  const h=fixture()
+  h.recordFailure=true
+  await h.q.pick()
+  await h.q.run()
+  assert.equal(h.calls.length,1)
+  assert.equal(h.v.phase,'failed')
+  assert.equal(h.v.historyCount,0)
+  assert.equal(h.v.remaining,3)
+  h.recordFailure=false
+  await h.q.run()
+  assert.equal(h.v.historyCount,3)
+  assert.equal(h.v.skipped,1)
+  assert.equal(h.remote.size,3)
+})
+
+test('guided recovery accepts a complete reselection of the same batch, but refuses extras and omissions',async()=>{
+  const h=fixture()
+  h.fail=refs[1].name
+  await h.q.pick()
+  await h.q.run()
+  h.open()
+  h.fail=''
+  for (const selection of [refs.slice(0,2),refs.slice(0,4),[{...refs[0],size:9},refs[1],refs[2]]]) {
+    h.selected=selection
+    await h.q.pick(false,true)
+    assert.equal(h.v.phase,'idle')
+    assert.match(h.v.message,/不一致/)
+  }
+  h.selected=refs.slice(0,3)
+  await h.q.pick(false,true)
+  assert.equal(h.v.known,1)
+  assert.equal(h.v.remaining,2)
+  await h.q.run()
+  assert.deepEqual(h.calls,[refs[0].name,refs[1].name,refs[1].name,refs[2].name])
 })

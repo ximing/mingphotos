@@ -8,12 +8,13 @@ const main = fileURLToPath(new URL('../entry/src/main/', import.meta.url))
 const permissions = new Set(['ohos.permission.INTERNET', 'ohos.permission.GET_NETWORK_INFO', 'ohos.permission.READ_IMAGEVIDEO'])
 const endpoints = new Set([
   'SYNO.API.Auth', 'SYNO.Foto.', 'SYNO.FotoTeam.',
+  'SYNO.Foto.Browse.Album', 'SYNO.Foto.Sharing.Misc',
   'SYNO.Foto.Browse.Item', 'SYNO.FotoTeam.Browse.Item',
   'SYNO.FileStation.List', 'SYNO.FileStation.MD5', 'SYNO.FileStation.Upload'
 ])
 const readMethods = new Set([
   'login', 'logout', 'get', 'list', 'list_with_filter', 'download', 'streaming',
-  'getinfo', 'start', 'status'
+  'getinfo', 'start', 'status', 'list_shared_with_me_album'
 ])
 
 // Keep quoted strings (including file://media/ URIs) while skipping comments.
