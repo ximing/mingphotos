@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit'
 import { fileIo as fs, fileUri } from '@kit.CoreFileKit'
 import { Frame, Photos, isImage, movieOffset, sampleFrames, Batch, AlbumPage, PhotoAlbum, PAGE_SIZE } from './Library'
+import { SmartAlbums } from './Smart'
 import { Wire, RequestCanceledError } from './Wire'
 import type { Cancelable } from './Wire'
 import { byDate } from './Dates'
@@ -132,6 +133,7 @@ export class Library {
   private ctx: common.UIAbilityContext
   private origin: string
   readonly wire?: Wire
+  readonly smart: SmartAlbums
   readonly api?: Photos
   readonly demo: boolean
   private cacheDir: string
@@ -158,6 +160,7 @@ export class Library {
       this.wire = new Wire(host, ip)
       this.api = new Photos(host, this.wire)
     }
+    this.smart = new SmartAlbums(this.api, this.wire)
     try {
       if (!exists(this.cacheDir)) fs.mkdirSync(this.cacheDir)
     } catch (_) { throw new Error('无法访问浏览缓存，请检查设备可用空间') }

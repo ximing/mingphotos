@@ -10,6 +10,10 @@ const endpoints = new Set([
   'SYNO.API.Auth', 'SYNO.Foto.', 'SYNO.FotoTeam.',
   'SYNO.Foto.Browse.Album', 'SYNO.Foto.Sharing.Misc', 'SYNO.Foto.Download',
   'SYNO.Foto.Browse.Item', 'SYNO.FotoTeam.Browse.Item',
+  'SYNO.Foto.Browse.RecentlyAdded', 'SYNO.FotoTeam.Browse.RecentlyAdded',
+  'SYNO.Foto.Browse.Person', 'SYNO.FotoTeam.Browse.Person',
+  'SYNO.Foto.Browse.Geocoding', 'SYNO.FotoTeam.Browse.Geocoding',
+  'SYNO.Foto.Browse.GeneralTag', 'SYNO.FotoTeam.Browse.GeneralTag',
   'SYNO.FileStation.List', 'SYNO.FileStation.MD5', 'SYNO.FileStation.Upload'
 ])
 const readMethods = new Set([

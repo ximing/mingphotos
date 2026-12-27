@@ -1,10 +1,15 @@
 import { PhotoAlbum, isSessionExpired } from '../core/Library'
 import { Library } from '../core/Media'
 import { Feed, Thumb } from './Feed'
+import { SmartShelf } from './SmartAlbums'
+import { SmartView } from '../core/Smart'
 
 @Component
 export struct Albums {
   library?: Library
+  team: boolean = false
+  smart: (view: SmartView) => void = () => {}
+  @State private compact: boolean = false
   @Prop @Watch('refresh') revision: number = 0
   @Prop visible: boolean = true
   open: (album: PhotoAlbum) => void = () => {}
@@ -105,7 +110,8 @@ export struct Albums {
   }
 
   build() {
-    Column({ space: 14 }) {
+    Column({ space: this.compact ? 7 : 14 }) {
+      SmartShelf({ team: this.team, demo: this.library?.demo ?? false, compact: this.compact, select: this.smart })
       Row({ space: 8 }) {
         this.filter('共享给我', true)
         this.filter('我的相册', false)
@@ -142,6 +148,10 @@ export struct Albums {
         })
     }.width('100%').height('100%').padding({ left: 15, right: 15, top: 6 })
       .visibility(this.visible ? Visibility.Visible : Visibility.None)
-      .onAreaChange((_: Area, area: Area) => { this.columns = Number(area.width) >= 690 ? 2 : 1 })
+      .onAreaChange((_: Area, area: Area) => {
+        if (Number(area.height) <= 0) return
+        this.columns = Number(area.width) >= 690 ? 2 : 1
+        this.compact = Number(area.height) < 365
+      })
   }
 }

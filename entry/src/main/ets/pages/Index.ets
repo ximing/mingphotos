@@ -16,6 +16,8 @@ import type { Address } from '../core/Identity'
 import { Connect, ConfirmConnection, ReauthSheet } from '../views/Connect'
 import { Desk, MemoryCover } from '../views/Desk'
 import { Albums } from '../views/Albums'
+import { SmartGroups } from '../views/SmartAlbums'
+import { SmartView, SmartGroup } from '../core/Smart'
 import { Timeline } from '../views/Feed'
 import { Viewer } from '../views/Viewer'
 
@@ -46,6 +48,8 @@ struct Index {
   private pendingSelection?: Selection
   @State private tab: number = 0
   @State private album: PhotoAlbum = new PhotoAlbum()
+  @State private smart: SmartView = new SmartView()
+  @State private smartRevision: number = 0
   @State private albumRevision: number = 0
   @State private team: boolean = false
   @State private frames: Frame[] = []
@@ -150,7 +154,7 @@ struct Index {
     if (this.settings) { this.settings = false; return true }
     if (this.showHistory) { this.showHistory = false; return true }
     if (this.search) { this.hideSearch(); return true }
-    if (this.tab === ALBUMS && this.album.id) { this.showAlbums(); return true }
+    if (this.tab === ALBUMS && (this.album.id || this.smart.kind)) { this.backAlbum(); return true }
     if (this.connected && this.tab !== 0) { this.changeTab(0); return true }
     return false
   }
@@ -211,6 +215,8 @@ struct Index {
         this.load()
       } else if (retry === 'selection' && sel) {
         this.openSelection(sel)
+      } else if (retry === 'smart' && this.tab === ALBUMS && this.smart.kind) {
+        this.smartRevision++
       } else if (retry === 'albums' && this.tab === ALBUMS) {
         this.albumRevision++
       } else if (retry === 'desk') {
@@ -339,6 +345,7 @@ struct Index {
     this.queue = undefined
     this.showHistory = false
     this.album = new PhotoAlbum()
+    this.smart = new SmartView()
     this.transfer = new TransferView()
     this.catalog = []
     this.filtered = []
@@ -378,12 +385,17 @@ struct Index {
   }
 
   private showingItems(): boolean {
-    return this.tab < 2 || (this.tab === ALBUMS && this.album.id > 0)
+    return this.tab < 2 || (this.tab === ALBUMS && (this.album.id > 0 || this.smart.items()))
   }
 
-  private showAlbums(): void {
+  private openSmart(view: SmartView): void {
     this.album = new PhotoAlbum()
+    this.smart = view
     this.reset()
+  }
+
+  private backAlbum(): void {
+    this.openSmart(this.smart.back())
   }
 
   private async load(): Promise<void> {
@@ -392,11 +404,12 @@ struct Index {
     this.loading = true
     this.error = ''
     try {
-      const page = this.tab === ALBUMS ? await this.library.albumItems(this.album.id, this.cursor, this.album.received) :
+      const page = this.tab === ALBUMS && this.smart.kind ? await this.library.smart.items(this.smart, this.cursor) :
+        this.tab === ALBUMS ? await this.library.albumItems(this.album.id, this.cursor, this.album.received) :
         this.periods.length ? await this.library.dates(this.team, this.periods, this.cursor) :
         await this.library.page(this.team, this.tab === 1, this.cursor)
       if (id !== this.generation) return
-      const result = merge(this.frames, page.frames)
+      const result = merge(this.frames, page.frames, this.smart.kind === 'recent')
       const stuck = page.count > 0 && page.frames.length > 0 && result.length === this.frames.length
       this.more = page.more && !stuck
       this.cursor += page.count
@@ -456,10 +469,11 @@ struct Index {
   private changeTab(value: number): void {
     this.showHistory = false
     if (value === this.tab) {
-      if (value === ALBUMS && this.album.id) this.showAlbums()
+      if (value === ALBUMS && (this.album.id || this.smart.kind)) this.openSmart(new SmartView())
       return
     }
     this.album = new PhotoAlbum()
+    this.smart = new SmartView()
     this.tab = value
     this.reset()
   }
@@ -671,7 +685,7 @@ struct Index {
   }
 
   private pageTitle(): string {
-    if (this.tab === ALBUMS) return this.album.name || '相册'
+    if (this.tab === ALBUMS) return this.smart.title() || this.album.name || '相册'
     if (this.tab === 3) return this.showHistory ? '备份记录' : '手机备份'
     return this.tab === 0 ? '照片' : this.tab === 1 ? '视频' : '回忆'
   }
@@ -681,8 +695,8 @@ struct Index {
     Row({ space: 8 }) {
       if (this.tab === 3 && this.showHistory) {
         this.action($r('sys.symbol.arrow_left'), '返回手机备份', () => { this.showHistory = false })
-      } else if (this.tab === ALBUMS && this.album.id) {
-        this.action($r('sys.symbol.arrow_left'), '返回相册列表', () => this.showAlbums())
+      } else if (this.tab === ALBUMS && (this.album.id || this.smart.kind)) {
+        this.action($r('sys.symbol.arrow_left'), this.smart.group ? '返回分组列表' : '返回相册列表', () => this.backAlbum())
       }
       Column({ space: 4 }) {
         Text(this.pageTitle())
@@ -690,7 +704,8 @@ struct Index {
           .minFontSize(16).maxFontSize(this.headerHeight() < 480 ? 22 : 28)
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         if (this.tab === ALBUMS) {
-          Text(this.album.id ? this.album.subtitle() : this.library?.demo ? '离线演示   /   映日' : '群晖相册')
+          Text(this.smart.kind ? this.smart.subtitle() : this.album.id ? this.album.subtitle() :
+            this.library?.demo ? '离线演示   /   映日' : '群晖相册')
             .fontColor($r('app.color.text_muted')).fontSize(13)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         } else if (this.library?.demo || this.tab === 3) {
@@ -719,7 +734,8 @@ struct Index {
       }
       if ((this.tab < 2 || this.tab === ALBUMS) && !this.library?.demo) {
         this.action($r('sys.symbol.arrow_clockwise'), '刷新', () => {
-          if (this.tab === ALBUMS && !this.album.id) this.albumRevision++
+          if (this.tab === ALBUMS && this.smart.kind && !this.smart.items()) this.smartRevision++
+          else if (this.tab === ALBUMS && !this.showingItems()) this.albumRevision++
           else this.reset(this.search)
         })
       }
@@ -779,9 +795,17 @@ struct Index {
         }
         Column() {
           if (this.tab === ALBUMS) {
-            Albums({ library: this.library, revision: this.albumRevision, visible: !this.album.id,
+            Albums({ library: this.library, team: this.team, revision: this.albumRevision,
+              visible: !this.album.id && !this.smart.kind,
+              smart: (view: SmartView) => this.openSmart(view),
               open: (album: PhotoAlbum) => { this.album = album; this.reset() },
               expired: () => this.promptReauth('albums') })
+            if (this.smart.kind && this.smart.kind !== 'recent') {
+              SmartGroups({ library: this.library, view: this.smart, revision: this.smartRevision,
+                visible: !this.smart.group,
+                select: (group: SmartGroup) => this.openSmart(new SmartView(this.smart.kind, this.smart.team, group)),
+                expired: () => this.promptReauth('smart') })
+            }
           }
           if (this.tab === 3) {
             BackupPane({ queue: this.queue, showHistory: $showHistory, albumsEnabled: this.supportsAlbums, state: this.transfer,
@@ -803,8 +827,10 @@ struct Index {
             })
           } else if (this.showingItems()) {
             ForEach([this.generation], (n: number) => {
-              Timeline({ library: this.library!, frames: this.filtered, clips: this.tab === 1, more: this.more, loading: this.loading,
+              Timeline({ library: this.library!, frames: this.filtered, clips: this.tab === 1,
+                recent: this.smart.kind === 'recent', more: this.more, loading: this.loading,
                 search: this.search, error: this.error, empty: this.search ? '没有匹配项，试试其他关键词' :
+                  this.smart.kind === 'recent' ? '近 30 天没有新添加的照片或视频' :
                   this.tab === ALBUMS ? '这个相册还没有照片或视频' : this.tab === 1 ? '这个空间还没有视频' : '这个空间还没有照片或视频',
                 onOpen: (i: number) => { this.active = i }, onMore: () => this.load() })
             }, (n: number) => String(n))
@@ -837,7 +863,7 @@ struct Index {
             Button(name).layoutWeight(1).height(46)
               .backgroundColor(this.team === (i === 1) ? $r('app.color.brand_accent') : $r('app.color.bg_chip'))
               .fontColor(this.team === (i === 1) ? $r('app.color.brand_on_accent') : $r('app.color.brand_text')).fontSize(15)
-              .onClick(() => { this.catalog = []; this.team = i === 1; this.tab = 0; this.showHistory = false; this.album = new PhotoAlbum(); this.diagOpen = false; this.settings = false; this.reset() })
+              .onClick(() => { this.catalog = []; this.team = i === 1; this.tab = 0; this.showHistory = false; this.album = new PhotoAlbum(); this.smart = new SmartView(); this.diagOpen = false; this.settings = false; this.reset() })
           })
         }.width('100%')
       }

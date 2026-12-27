@@ -476,3 +476,139 @@ test('received album loads its preview, photo and movie through scoped requests 
   respond=()=>ok({})
   app.close()
 })
+
+const {SmartAlbums, SmartView, SmartGroup} = await import('../entry/src/main/ets/core/Smart.ts')
+
+async function smartMock(...replies) {
+  const seen = []
+  const wire = {
+    async post(url,headers,body) {
+      const params = Object.fromEntries(new URLSearchParams(body))
+      if (params.method === 'login') return granted()
+      assert.equal(headers.Cookie,'id=test-session')
+      assert.equal(headers['X-SYNO-TOKEN'],'test-nonce')
+      assert.doesNotMatch(url,/test-session|test-nonce/)
+      seen.push(params)
+      assert.ok(replies.length, 'unexpected additional request')
+      return replies.shift()
+    }
+  }
+  const api = new Photos('example.com:5001',wire)
+  await api.login('account','pass','')
+  return { smart:new SmartAlbums(api,wire), seen }
+}
+
+test('recent additions preserve import order, including older captures, across page boundaries',async()=>{
+  const today = new Date(2026,11,25,12).getTime()
+  const old = {...row(2),time:Date.UTC(1990,4,2)/1000,indexed_time:today}
+  const fresh = {...row(23,'live'),indexed_time:(today-86400000)/1000}
+  const {smart,seen} = await smartMock(get({list:[old,fresh]}),get({list:[fresh,row(99,'video')]}))
+  const recent = new SmartView('recent')
+  const a = await smart.items(recent,0)
+  const b = await smart.items(recent,a.count)
+  assert.equal(seen[0].api,'SYNO.Foto.Browse.RecentlyAdded')
+  assert.equal(seen[0].version,'6')
+  assert.equal(seen[1].offset,'2')
+  assert.equal(seen[0].sort_direction,'"desc"')
+  const frames = merge(a.frames,b.frames,true)
+  assert.deepEqual(frames.map(f=>f.id),[2,23,99])
+  assert.deepEqual(frames.map(f=>f.kind),['photo','live','video'])
+  assert.equal(day(frames[0].stamp),'1990年5月2日')
+  assert.deepEqual(strips(frames,3,true).map(s=>s.label),['2026年12月25日添加','2026年12月24日添加','最近添加'])
+  assert.equal(strips(frames,3)[0].label,'1990年5月2日')
+  assert.deepEqual(merge([],frames).map(f=>f.id),[99,23,2])
+  assert.equal(recent.back().kind,'')
+})
+
+test('recent additions can retry an older version without leaving the selected space',async()=>{
+  const {smart,seen} = await smartMock(fail(104),get({list:[row(4)]}))
+  const result = await smart.items(new SmartView('recent',true),72)
+  assert.equal(result.frames[0].key(),'s4')
+  assert.deepEqual(seen.map(q=>[q.api,q.version,q.offset]),[
+    ['SYNO.FotoTeam.Browse.RecentlyAdded','6','72'],['SYNO.FotoTeam.Browse.RecentlyAdded','1','72']])
+})
+
+test('people ignore hidden and malformed groups, keep paging by raw count, and use unit covers',async()=>{
+  const rows = Array.from({length:PAGE_SIZE},()=>({id:48,show:false,name:'hidden'}))
+  rows[0]={id:0}
+  rows[1]=null
+  rows[2]={id:45,item_count:8,name:' 小夏 ',additional:{thumbnail:{unit_id:114,cache_key:'t'}}}
+  rows[3]={id:46,name:' ',item_count:-3}
+  const {smart,seen} = await smartMock(get({list:rows}),get({list:[]}))
+  const view = new SmartView('people',true)
+  const first = await smart.groups(view,0)
+  assert.equal(first.count,PAGE_SIZE)
+  assert.equal(first.more,true)
+  assert.equal(seen[0].show_hidden,'false')
+  assert.equal(seen[0].show_more,'false')
+  assert.deepEqual(first.groups.map(g=>g.name),['小夏','未命名人物 46'])
+  assert.equal(first.groups[0].cover.key(),'s114')
+  assert.equal(first.groups[0].count,8)
+  assert.equal(first.groups[1].count,-1)
+  assert.equal(first.groups[1].cover,undefined)
+  const last = await smart.groups(view,first.count)
+  assert.equal(last.more,false)
+  assert.equal(seen[1].offset,String(PAGE_SIZE))
+})
+
+test('group details only request the selected person, place or tag, with the original space and back path',async()=>{
+  for (const team of [false,true]) {
+    const prefix = team ? 'SYNO.FotoTeam.Browse.' : 'SYNO.Foto.Browse.'
+    for (const [kind,api,field] of [['people','Person','person'],['places','Geocoding','geocoding_id'],['tags','GeneralTag','general_tag']]) {
+      const place = {country:'中国',first_level:'山东',second_level:'青岛'}
+      const data = {id:15,item_count:2,...(kind==='places'?place:{name:'演示'})}
+      const {smart,seen} = await smartMock(get({list:[data]}),get({list:[row(12),row(18)]}))
+      const view = new SmartView(kind,team)
+      const group = (await smart.groups(view,0)).groups[0]
+      assert.equal(seen[0].api,prefix+api)
+      assert.equal(group.name,kind==='places'?'青岛':'演示')
+      if(kind==='places') assert.equal(group.region,'中国 · 山东')
+      const detail = new SmartView(kind,team,group)
+      assert.equal(detail.items(),true)
+      assert.equal(detail.title(),group.name)
+      assert.ok(detail.subtitle().includes(team?'共享空间':'个人空间'))
+      assert.deepEqual(detail.back(),view)
+      assert.deepEqual(detail.back().back(),new SmartView())
+      const items = await smart.items(detail,72)
+      assert.equal(items.frames[0].team,team)
+      assert.equal(seen[1].api,prefix+'Item')
+      assert.equal(seen[1].offset,'72')
+      assert.equal(seen[1].method,kind==='places'?'list':'list_with_filter')
+      assert.equal(seen[1][field],kind==='places'?'15':'[15]')
+      if(kind!=='places') assert.equal(seen[1][field+'_policy'],'"or"')
+    }
+  }
+})
+
+test('smart failures and expired sessions never fall back to the general timeline or the other space',async()=>{
+  const {smart,seen} = await smartMock(fail(105),fail(119),fail(104),get({}))
+  const view = new SmartView('tags',true)
+  await assert.rejects(()=>smart.groups(view,-1),/刷新/)
+  await assert.rejects(()=>smart.items(view,0),/分组/)
+  await assert.rejects(()=>smart.items(new SmartView('places',true,new SmartGroup()),0),/分组/)
+  assert.equal(seen.length,0)
+  await assert.rejects(()=>smart.groups(view,0),/权限/)
+  await assert.rejects(()=>smart.groups(view,0),/失效/)
+  await assert.rejects(()=>smart.items(new SmartView('tags',true,{id:1}),0),/不支持/)
+  await assert.rejects(()=>smart.groups(view,0),/无法识别/)
+  assert.equal(seen.length,4)
+  assert.ok(seen.every(q=>q.api.startsWith('SYNO.FotoTeam.')))
+  assert.equal(seen[2].general_tag,'[1]')
+})
+
+test('offline smart albums have navigable groups and recent additions from the bundled samples only',async()=>{
+  const smart = new SmartAlbums()
+  const recent = (await smart.items(new SmartView('recent'),0)).frames
+  const keys = new Set(recent.map(f=>f.key()))
+  assert.equal(keys.size,6)
+  assert.ok(recent.every(f=>f.addedAt>0))
+  for (const kind of ['people','places','tags']) {
+    const groups = await smart.groups(new SmartView(kind),0)
+    assert.ok(groups.count>0)
+    for(const group of groups.groups) {
+      const page = await smart.items(new SmartView(kind,false,group),0)
+      assert.equal(page.count,group.count)
+      assert.ok(page.count>0 && page.frames.every(f=>keys.has(f.key())))
+    }
+  }
+})

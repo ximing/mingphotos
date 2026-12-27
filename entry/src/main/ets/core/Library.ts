@@ -6,6 +6,7 @@ export interface PhotoRow {
   time: number
   type: string
   owner_user_id?: number
+  indexed_time?: number
   folder_id?: number
   filesize?: number
   additional?: PhotoDetails
@@ -105,6 +106,7 @@ export class Frame {
   id: number = 0
   name: string = ''
   stamp: number = 0
+  addedAt: number = 0
   kind: string = 'photo'
   team: boolean = false
   folder: number = 0
@@ -161,13 +163,14 @@ export function duration(s: number): string {
   return (hour ? hour + ':' : '') + two(Math.floor(time / 60) % 60) + ':' + two(time % 60)
 }
 
-export function merge(old: Frame[], added: Frame[]): Frame[] {
+export function merge(old: Frame[], added: Frame[], keepOrder: boolean = false): Frame[] {
   const seen = new Set<string>()
-  return old.concat(added).filter((f: Frame) => {
+  const unique = old.concat(added).filter((f: Frame) => {
     if (seen.has(f.key())) return false
     seen.add(f.key())
     return true
-  }).sort((a: Frame, b: Frame) => b.stamp - a.stamp || b.id - a.id)
+  })
+  return keepOrder ? unique : unique.sort((a: Frame, b: Frame) => b.stamp - a.stamp || b.id - a.id)
 }
 
 // Width in vp follows the current window, including tablet split screen.
@@ -184,11 +187,17 @@ export class Strip {
   key(): string { return this.label + this.cells.map((f: Frame) => f.key() + f.cache).join('-') }
 }
 
-export function strips(frames: Frame[], columns: number = 3): Strip[] {
+function addedDay(ms: number): string {
+  const when = new Date(ms)
+  if (!ms || !Number.isFinite(when.getTime())) return '最近添加'
+  return when.getFullYear() + '年' + (when.getMonth() + 1) + '月' + when.getDate() + '日添加'
+}
+
+export function strips(frames: Frame[], columns: number = 3, recent: boolean = false): Strip[] {
   const rows: Strip[] = []
   let date = ''
   frames.forEach((frame: Frame, index: number) => {
-    const label = day(frame.stamp)
+    const label = recent ? addedDay(frame.addedAt) : day(frame.stamp)
     if (label !== date || rows[rows.length - 1].cells.length >= columns) {
       const row = new Strip()
       row.first = index

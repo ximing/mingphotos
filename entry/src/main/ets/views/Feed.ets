@@ -200,6 +200,7 @@ export struct Timeline {
   @Prop @Watch('reload') frames: Frame[] = []
   @Prop search: boolean = false
   clips: boolean = false
+  recent: boolean = false
   @Prop more: boolean = false
   @Prop loading: boolean = false
   @Prop error: string = ''
@@ -219,7 +220,7 @@ export struct Timeline {
   }
 
   reload(): void {
-    this.source.sync(strips(this.frames, this.columns),
+    this.source.sync(strips(this.frames, this.columns, this.recent),
       (s: Strip) => this.columns + ':' + s.first + ':' + s.key())
   }
 
