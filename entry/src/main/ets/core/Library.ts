@@ -10,7 +10,9 @@ export interface PhotoRow {
   filesize?: number
   additional?: PhotoDetails
 }
+interface SharingInfo { passphrase?: string }
 interface PhotoDetails {
+  sharing_info?: SharingInfo
   thumbnail?: Thumbnail
   resolution?: Resolution
   video_meta?: VideoInfo
@@ -29,12 +31,32 @@ interface VideoInfo { duration?: number; duration_ms?: number }
 // from both spaces. Never infer the item namespace from the active timeline.
 interface AlbumRow {
   id: number
+  passphrase?: string
+  sharing_info?: SharingInfo
   name?: string
   item_count?: number
   additional?: PhotoDetails
 }
 
+// Only Photos holds the invitation. UI models, widget data and cache keys
+// carry at most the album ID, never the access string.
+class Invitation {
+  phrase: string = ''
+  count: number = -1
+  version: string = ''
+}
+
+function invitationCode(row: AlbumRow): string {
+  const value = row.passphrase || row.sharing_info?.passphrase || row.additional?.sharing_info?.passphrase
+  if (!value) return ''
+  if (typeof value !== 'string' || !/^[a-zA-Z0-9_.~-]{1,256}$/.test(value)) {
+    throw new Error('共享信息异常，请刷新相册后重试')
+  }
+  return value
+}
+
 export class PhotoAlbum {
+  received: boolean = false
   id: number = 0
   name: string = ''
   count: number = -1
@@ -48,6 +70,7 @@ export class AlbumPage {
 }
 
 export class Frame {
+  sharedAlbum: number = 0
   id: number = 0
   name: string = ''
   stamp: number = 0
@@ -237,6 +260,7 @@ export interface ResultData {
   sid?: string
   synotoken?: string
   list?: PhotoRow[]
+  album?: AlbumRow
   id?: number
 }
 export interface Transport {
@@ -277,16 +301,19 @@ export class Photos {
   private sid: string = ''
   private token: string = ''
   private url: string
+  private invitations: Map<number, Invitation> = new Map<number, Invitation>()
   private wire: Transport
   constructor(base: string, wire: Transport) {
     this.url = endpoint(base) + '/webapi/entry.cgi'
     this.wire = wire
   }
 
-  headers(): Record<string, string> {
+  headers(sharedAlbum: number = 0): Record<string, string> {
     if (!this.sid) throw new Error('请先连接群晖')
     const h: Record<string, string> = { 'Cookie': 'id=' + this.sid }
     if (this.token) h['X-SYNO-TOKEN'] = this.token
+    const phrase = sharedAlbum ? this.invitations.get(sharedAlbum)?.phrase : ''
+    if (phrase) h['X-SYNO-SHARING'] = phrase
     return h
   }
 
@@ -313,18 +340,18 @@ export class Photos {
     const h = this.headers()
     this.sid = ''
     this.token = ''
+    this.invitations.clear()
     const body = form({api: 'SYNO.API.Auth', method: 'logout', version: '6'})
     await this.wire.post(this.url, h, body)
   }
 
   private prefix(team: boolean): string { return team ? 'SYNO.FotoTeam.' : 'SYNO.Foto.' }
 
-  private async albumRows(args: Record<string, string>): Promise<PhotoRow[]> {
-    const reply = await this.wire.post(this.url, this.headers(), form(args))
+  private albumRows(reply: Reply): PhotoRow[] {
     if (!reply.success) {
       const code = reply.error?.code ?? 0
       if ([106, 107, 119].includes(code)) throw new SessionExpiredError(explain(code, false))
-      if ([105, 803].includes(code)) throw new Error('没有查看权限，请检查相册是否仍在共享')
+      if ([105, 609, 803].includes(code)) throw new Error('没有查看权限，请检查相册是否仍在共享')
       throw new Error(explain(code, false))
     }
     const rows = reply.data?.list
@@ -341,7 +368,7 @@ export class Photos {
       args['api'] = 'SYNO.Foto.Sharing.Misc'
       args['method'] = 'list_shared_with_me_album'
     }
-    const rows: AlbumRow[] = await this.albumRows(args)
+    const rows: AlbumRow[] = this.albumRows(await this.wire.post(this.url, this.headers(), form(args)))
     const page = new AlbumPage()
     page.count = rows.length
     page.more = rows.length >= PAGE_SIZE
@@ -349,13 +376,21 @@ export class Photos {
       if (!row || !Number.isSafeInteger(row.id) || row.id <= 0) continue
       const album = new PhotoAlbum()
       album.id = row.id
+      album.received = shared
       album.name = typeof row.name === 'string' && row.name.trim() ? row.name.trim() : '相册 ' + row.id
       const count = row.item_count ?? -1
       if (Number.isSafeInteger(count) && count >= 0) album.count = count
+      if (shared) {
+        const invite = new Invitation()
+        invite.phrase = invitationCode(row)
+        invite.count = album.count
+        this.invitations.set(album.id, invite)
+      }
       const thumb = row.additional?.thumbnail
       const unit = thumb?.unit_id ?? 0
       if (Number.isSafeInteger(unit) && unit > 0 && typeof thumb?.cache_key === 'string' && thumb.cache_key) {
         const cover = new Frame()
+        cover.sharedAlbum = shared ? album.id : 0
         cover.id = unit
         cover.unitId = unit
         cover.cache = thumb.cache_key
@@ -367,21 +402,66 @@ export class Photos {
     return page
   }
 
-  async albumItems(albumId: number, offset: number): Promise<Batch> {
-    if (!Number.isSafeInteger(albumId) || albumId <= 0) throw new Error('无效的相册，请刷新后重试')
-    // list_with_filter does not scope results to an album. Never retry as an unfiltered timeline.
-    const rows = await this.albumRows({
-      api: 'SYNO.Foto.Browse.Item', method: 'list', version: '2', album_id: String(albumId),
+  private async resolveInvitation(albumId: number, invite: Invitation): Promise<void> {
+    // Some versions only include sharing_info in the detailed album response.
+    const reply = await this.wire.post(this.url, this.headers(), form({
+      api: 'SYNO.Foto.Browse.Album', method: 'get', version: '4', id: String(albumId),
+      additional: '["sharing_info"]'
+    }))
+    if (!reply.success) {
+      if ([106, 107, 119].includes(reply.error?.code ?? 0)) this.albumRows(reply)
+      return
+    }
+    const detail: AlbumRow | undefined = reply.data?.album ??
+      reply.data?.list?.find((row: PhotoRow) => row.id === albumId)
+    if (detail && detail.id === albumId) invite.phrase = invitationCode(detail)
+  }
+
+  private async itemRows(albumId: number, offset: number, received: boolean): Promise<PhotoRow[]> {
+    const invite = received ? this.invitations.get(albumId) : undefined
+    if (received && !invite) throw new Error('请返回相册列表刷新共享信息')
+    if (invite && !invite.version && !invite.phrase) await this.resolveInvitation(albumId, invite)
+    const args: Record<string, string> = {
+      api: 'SYNO.Foto.Browse.Item', method: 'list', version: invite ? invite.version || '7' : '2',
       offset: String(offset), limit: String(PAGE_SIZE), sort_by: '"takentime"', sort_direction: '"desc"',
       additional: '["thumbnail","resolution","video_meta"]'
-    })
+    }
+    // The two selectors are mutually exclusive. Never retry without an album scope.
+    if (invite?.phrase) args['passphrase'] = JSON.stringify(invite.phrase)
+    else args['album_id'] = String(albumId)
+    const h = this.headers(received ? albumId : 0)
+    let result = await this.wire.post(this.url, h, form(args))
+    if (invite && !invite.version && offset === 0) {
+      const unsupported = !result.success && [104, 120].includes(result.error?.code ?? 0)
+      const empty = result.success && result.data?.list?.length === 0 && invite.count > 0
+      if (unsupported || empty) {
+        args['version'] = '1'
+        result = await this.wire.post(this.url, h, form(args))
+      }
+    }
+    const rows = this.albumRows(result)
+    if (invite) {
+      if (!offset && !rows.length && invite.count > 0) {
+        throw new Error('未能读取共享相册里的照片，请返回列表刷新，或请分享者确认权限')
+      }
+      invite.version = args['version']
+    }
+    return rows
+  }
+
+  async albumItems(albumId: number, offset: number, received: boolean = false): Promise<Batch> {
+    if (!Number.isSafeInteger(albumId) || albumId <= 0) throw new Error('无效的相册，请刷新后重试')
+    const rows = await this.itemRows(albumId, offset, received)
     const page = new Batch()
     page.count = rows.length
     page.more = rows.length >= PAGE_SIZE
     for (const row of rows) {
-      if (!row || !Number.isSafeInteger(row.id) || row.id <= 0 || typeof row.filename !== 'string') continue
-      page.frames.push(frameFrom(row, row.owner_user_id === 0))
+      if (!row || !Number.isSafeInteger(row.id) || row.id <= 0) continue
+      const item = frameFrom(row, row.owner_user_id === 0)
+      item.sharedAlbum = received ? albumId : 0
+      page.frames.push(item)
     }
+    if (rows.length && !page.frames.length) throw new Error('无法识别群晖返回的相册内容')
     return page
   }
 
@@ -431,15 +511,36 @@ export class Photos {
       id: String(f.unitId || f.id), cache_key: f.cache, type: 'unit', size: size})
   }
 
+  // Send a shared original as a form POST so the invitation is never part of
+  // the URL. AVPlayer uses a scoped URL and the per-album headers for ranges.
+  sharedOriginal(f: Frame): string {
+    const invite = this.invitations.get(f.sharedAlbum)
+    if (!f.sharedAlbum || !invite) throw new Error('请返回相册列表刷新共享信息')
+    const args: Record<string, string> = {
+      api: 'SYNO.Foto.Download', version: '2', method: 'download',
+      item_id: JSON.stringify([f.id]), download_type: 'source', force_download: 'true'
+    }
+    if (invite.phrase) args['passphrase'] = JSON.stringify(invite.phrase)
+    else args['album_id'] = String(f.sharedAlbum)
+    return form(args)
+  }
+
+  mediaEndpoint(): string { return this.url }
+
   original(f: Frame): string {
+    if (f.sharedAlbum) return this.url + '?' + form({api: 'SYNO.Foto.Download', version: '2',
+      method: 'download', item_id: JSON.stringify([f.id]), album_id: String(f.sharedAlbum),
+      download_type: 'source', force_download: 'true'})
     return this.url + '?' + form({api: this.prefix(f.team) + 'Download', version: '1',
       method: 'download', item_id: JSON.stringify([f.id]), force_download: 'true'})
   }
 
   video(f: Frame, alternate: boolean = false): string {
     if (f.video() && !alternate) return this.original(f)
-    return this.url + '?' + form({api: this.prefix(f.team) + 'Streaming', version: '1',
-      method: 'streaming', id: String(f.id), type: '"item"', quality: '"high"', use_mov: 'true'})
+    const args: Record<string, string> = {api: this.prefix(f.team) + 'Streaming', version: '1',
+      method: 'streaming', id: String(f.id), type: '"item"', quality: '"high"', use_mov: 'true'}
+    if (f.sharedAlbum) args['album_id'] = String(f.sharedAlbum)
+    return this.url + '?' + form(args)
   }
 }
 

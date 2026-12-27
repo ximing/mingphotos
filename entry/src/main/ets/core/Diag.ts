@@ -13,9 +13,9 @@ export function sanitizeDiag(text: string): string {
   out = out.replace(/(https?:\/\/[^\s?#]+)\?[^\s]*/gi, '$1?[redacted]')
   out = out.replace(/(\/webapi\/entry\.cgi)\?[^\s]*/gi, '$1?[redacted]')
   // Redact JSON-style sensitive fields.
-  out = out.replace(/("?(?:passwd|password|otp_code|otp|synotoken|sid|x-syno-token|cookie|authorization)"?\s*:\s*")[^"]*(")/gi, '$1[redacted]$2')
+  out = out.replace(/("?(?:passwd|password|otp_code|otp|synotoken|sid|x-syno-token|passphrase|x-syno-sharing|cookie|authorization)"?\s*:\s*")[^"]*(")/gi, '$1[redacted]$2')
   // Redact header or key=value sensitive pairs.
-  out = out.replace(/(\b(?:passwd|password|otp_code|otp|synotoken|sid|x-syno-token|cookie|authorization)\b\s*[:=]\s*['"]?)[^&\s,;'"}\]]+/gi, '$1[redacted]')
+  out = out.replace(/(\b(?:passwd|password|otp_code|otp|synotoken|sid|x-syno-token|passphrase|x-syno-sharing|cookie|authorization)\b\s*[:=]\s*['"]?)[^&\s,;'"}\]]+/gi, '$1[redacted]')
   // Redact session cookie id=... fragments.
   out = out.replace(/((?:^|[\s;&,?])id=)[^&\s,;'"}\]]+/gi, '$1[redacted]')
   if (out.length > MAX_DIAG_LENGTH) {

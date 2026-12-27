@@ -433,3 +433,40 @@ test('video highlights survive reopen only in the original account and are not s
   assert.deepEqual(next.moments(f),[])
   assert.equal(fs.existsSync(path.join(root,'highlights.json')),false)
 })
+
+test('received album loads its preview, photo and movie through scoped requests on the connected NAS', async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ming-shared-'))
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+  const app=new Library({cacheDir:root,filesDir:root},'example.test:5001','10.0.0.2')
+  const ok=data=>({statusCode:200,toJSON:()=>({success:true,data})})
+  respond=()=>({statusCode:200,toJSON:()=>granted()})
+  await app.api.login('a','b','')
+  respond=()=>ok({list:[{id:42,passphrase:'scoped42',item_count:2}]})
+  const album=(await app.albums(true,0)).albums[0]
+  respond=()=>ok({list:[{id:1,filename:'1.jpg'},{id:2,type:'video',filename:'2.mp4'}]})
+  const [photo,video]=(await app.albumItems(album.id,0,album.received)).frames
+  respond=req=>{
+    assert.equal(req.headers['X-SYNO-SHARING'],'scoped42')
+    assert.doesNotMatch(req.url.href,/scoped42/)
+    return {statusCode:200,body:buffer(image('scene1.jpg'))}
+  }
+  await app.data(photo,'sm')
+  assert.equal(sent.at(-1).url.searchParams.get('api'),'SYNO.Foto.Thumbnail')
+  await app.data(photo,'full')
+  const full=sent.at(-1)
+  assert.equal(full.method,'POST')
+  assert.equal(new URLSearchParams(full.content).get('passphrase'),'"scoped42"')
+  assert.equal(new URLSearchParams(full.content).get('album_id'),null)
+  const player=new VideoSource(app.wire,app.api,app.api.video(video),video.sharedAlbum)
+  const raw=image('sun.mp4').subarray(0,256)
+  respond=req=>({statusCode:206,headers:{'content-range':'bytes 0-255/5000'},body:buffer(raw)})
+  const handle=player.open({respondHeader:()=>{},respondData:(_,pos,data)=>data.byteLength,finishLoading:()=>{}})
+  player.read(handle,0,256)
+  await wait(15)
+  assert.equal(sent.at(-1).headers['X-SYNO-SHARING'],'scoped42')
+  assert.equal(sent.at(-1).url.searchParams.get('album_id'),'42')
+  assert.doesNotMatch(sent.at(-1).url.href,/scoped42/)
+  player.close(handle)
+  respond=()=>ok({})
+  app.close()
+})

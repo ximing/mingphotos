@@ -3,7 +3,7 @@ import { display } from '@kit.ArkUI'
 import { albumCapable, backupFor, forgetBackup } from '../core/Backup'
 import { BackupQueue, TransferView } from '../core/Queue'
 import { browse, dateQuery, TimeWindow, hingeFor, Hinge, navigationSize } from '../core/Discovery'
-import { loginLayout } from '../core/Layout'
+import { loginLayout, SafeInsets } from '../core/Layout'
 import { BackupPane } from '../views/BackupPane'
 import { common } from '@kit.AbilityKit'
 import { fileIo as fs } from '@kit.CoreFileKit'
@@ -55,6 +55,7 @@ struct Index {
   @State private query: string = ''
   @State private kind: string = ''
   @State private narrowed: boolean = false
+  @StorageProp('safeInsets') private insets: SafeInsets = new SafeInsets()
   @State private widthVp: number = 360
   @State private heightVp: number = 720
   @State private hinge: Hinge = new Hinge()
@@ -391,7 +392,7 @@ struct Index {
     this.loading = true
     this.error = ''
     try {
-      const page = this.tab === ALBUMS ? await this.library.albumItems(this.album.id, this.cursor) :
+      const page = this.tab === ALBUMS ? await this.library.albumItems(this.album.id, this.cursor, this.album.received) :
         this.periods.length ? await this.library.dates(this.team, this.periods, this.cursor) :
         await this.library.page(this.team, this.tab === 1, this.cursor)
       if (id !== this.generation) return
@@ -952,13 +953,9 @@ struct Index {
     }.width('100%').height('100%').align(Alignment.Top).backgroundColor($r('app.color.bg_page'))
   }
 
-  build() {
+  @Builder
+  content() {
     Stack() {
-      // Only the page background extends under system bars. Controls stay in the safe area.
-      Column().width('100%').height('100%').backgroundColor($r('app.color.bg_page'))
-        .expandSafeArea([SafeAreaType.SYSTEM, SafeAreaType.CUTOUT], [SafeAreaEdge.TOP, SafeAreaEdge.BOTTOM,
-          SafeAreaEdge.START, SafeAreaEdge.END])
-        .hitTestBehavior(HitTestMode.None)
       if (this.decision) {
         ConfirmConnection({ step: this.decision, fromIp: this.previous?.ip ?? '', toIp: this.ip.trim(),
           answer: (choice: string) => this.answer(choice) })
@@ -990,6 +987,15 @@ struct Index {
           })
         }
       }
-    }.width('100%').height('100%').onAreaChange((_: Area, a: Area) => this.resize(a))
+    }.width('100%').height('100%').clip(true).onAreaChange((_: Area, a: Area) => this.resize(a))
+  }
+
+  build() {
+    // Full-screen window, safe content. Measure the inner stack so the viewer,
+    // fold layout, sheets and navigation all use the same available rectangle.
+    Stack() {
+      this.content()
+    }.width('100%').height('100%').backgroundColor($r('app.color.bg_page'))
+      .padding({ top: this.insets.top, bottom: this.insets.bottom, left: this.insets.left, right: this.insets.right })
   }
 }

@@ -1,5 +1,21 @@
 import type { Hinge } from './Discovery'
 
+// The cutout often overlaps the status bar. Use the largest depth on each
+// edge, and recompute from scratch on rotation or navigation mode changes.
+export class SafeInsets {
+  top: number = 0
+  bottom: number = 0
+  left: number = 0
+  right: number = 0
+
+  include(top: number, bottom: number, left: number, right: number): void {
+    this.top = Math.max(this.top, top)
+    this.bottom = Math.max(this.bottom, bottom)
+    this.left = Math.max(this.left, left)
+    this.right = Math.max(this.right, right)
+  }
+}
+
 // All measurements refer to the current window in vp, including in split screen.
 export class LoginLayout {
   side: number = 0

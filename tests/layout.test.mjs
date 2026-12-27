@@ -1,9 +1,22 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { Hinge, hingeFor, navigationSize } from '../entry/src/main/ets/core/Discovery.ts'
-import { loginLayout, storyHeight, videoColumns, viewerSlots } from '../entry/src/main/ets/core/Layout.ts'
+import { SafeInsets, loginLayout, storyHeight, videoColumns, viewerSlots } from '../entry/src/main/ets/core/Layout.ts'
 
 const flat = new Hinge()
+
+test('system bars, cutout and home indicator reserve each edge once and rotate independently', () => {
+  const portrait = new SafeInsets()
+  portrait.include(39.1, 0, 0, 0)
+  portrait.include(34, 0, 0, 0)
+  portrait.include(0, 28, 0, 0)
+  assert.deepEqual({ ...portrait }, {top:39.1, bottom:28, left:0, right:0})
+  const landscape = new SafeInsets()
+  landscape.include(0, 16, 0, 0)
+  landscape.include(0, 0, 39.1, 0)
+  landscape.include(0, 0, 0, 12)
+  assert.deepEqual({ ...landscape }, {top:0, bottom:16, left:39.1, right:12})
+})
 
 test('portrait phones, outer screens and portrait tablets keep a single, scrollable banner', () => {
   for (const [width, height] of [[280, 690], [320, 640], [330, 730], [360, 780], [390, 844], [736, 1080]]) {

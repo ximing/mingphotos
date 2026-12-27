@@ -8,7 +8,7 @@ const main = fileURLToPath(new URL('../entry/src/main/', import.meta.url))
 const permissions = new Set(['ohos.permission.INTERNET', 'ohos.permission.GET_NETWORK_INFO', 'ohos.permission.READ_IMAGEVIDEO'])
 const endpoints = new Set([
   'SYNO.API.Auth', 'SYNO.Foto.', 'SYNO.FotoTeam.',
-  'SYNO.Foto.Browse.Album', 'SYNO.Foto.Sharing.Misc',
+  'SYNO.Foto.Browse.Album', 'SYNO.Foto.Sharing.Misc', 'SYNO.Foto.Download',
   'SYNO.Foto.Browse.Item', 'SYNO.FotoTeam.Browse.Item',
   'SYNO.FileStation.List', 'SYNO.FileStation.MD5', 'SYNO.FileStation.Upload'
 ])

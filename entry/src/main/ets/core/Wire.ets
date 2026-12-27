@@ -229,11 +229,13 @@ export class Wire implements Transport {
     throw new Error('未收到 File Station 响应，请检查连接和账号权限')
   }
 
-  bytesWithCancel(url: string, h: Record<string, string>): Cancelable<ArrayBuffer> {
+  bytesWithCancel(url: string, h: Record<string, string>, formBody: string = ''): Cancelable<ArrayBuffer> {
     const call = new ActiveCall((): boolean => this.closed)
     const reqHeaders = copyHeaders(h)
+    if (formBody) reqHeaders['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8'
     const promise = this.fetch(
-      (_useLanDns: boolean): rcp.Request => new rcp.Request(url, 'GET', reqHeaders),
+      (_useLanDns: boolean): rcp.Request => formBody ? new rcp.Request(url, 'POST', reqHeaders, formBody) :
+        new rcp.Request(url, 'GET', reqHeaders),
       call
     ).then((res: rcp.Response): ArrayBuffer => {
       const buffer = res.body

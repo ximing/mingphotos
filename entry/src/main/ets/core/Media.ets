@@ -324,8 +324,8 @@ export class Library {
     return page
   }
 
-  async albumItems(id: number, offset: number): Promise<Batch> {
-    if (this.api) return this.api.albumItems(id, offset)
+  async albumItems(id: number, offset: number, received: boolean = false): Promise<Batch> {
+    if (this.api) return this.api.albumItems(id, offset, received)
     const page = new Batch()
     page.frames = this.sampleAlbum(id).slice(offset, offset + PAGE_SIZE)
     page.count = page.frames.length
@@ -348,7 +348,7 @@ export class Library {
   }
 
   private cacheKey(f: Frame, size: string): string {
-    return f.key() + ':' + f.cache + ':' + size
+    return f.sharedAlbum + ':' + f.key() + ':' + f.cache + ':' + size
   }
 
   peekPicture(f: Frame, size: string = 'sm'): string {
@@ -390,13 +390,14 @@ export class Library {
     }
     if (!this.api || !this.wire || f.sample) throw new Error('请重新连接')
     if (size === 'movie') {
-      const task = this.wire.bytesWithCancel(this.api.video(f), this.api.headers())
+      const task = this.wire.bytesWithCancel(this.api.video(f), this.api.headers(f.sharedAlbum))
       onCancel?.(task.cancel)
       try { return await task.promise } finally { onCancel?.(undefined) }
     }
     if (size === 'full' && f.size > 45 * 1024 * 1024) throw new Error('原图超过 45 MB，请查看高清预览')
-    const url = size === 'full' ? this.api.original(f) : this.api.thumbnail(f, size)
-    const task = this.wire.bytesWithCancel(url, this.api.headers())
+    const body = size === 'full' && f.sharedAlbum ? this.api.sharedOriginal(f) : ''
+    const url = body ? this.api.mediaEndpoint() : size === 'full' ? this.api.original(f) : this.api.thumbnail(f, size)
+    const task = this.wire.bytesWithCancel(url, this.api.headers(f.sharedAlbum), body)
     onCancel?.(task.cancel)
     let data: ArrayBuffer
     try { data = await task.promise } finally { onCancel?.(undefined) }

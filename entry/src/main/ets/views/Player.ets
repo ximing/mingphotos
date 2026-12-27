@@ -218,9 +218,9 @@ export struct Player {
         const wire = this.library.wire
         if (!api || !wire) throw new Error('没有可用的会话')
         const url = api.video(this.item, this.alternative)
-        const m = media.createMediaSourceWithUrl(url, wire.lan ? {} : api.headers())
+        const m = media.createMediaSourceWithUrl(url, wire.lan ? {} : api.headers(this.item.sharedAlbum))
         if (wire.lan) {
-          this.src = new VideoSource(wire, api, url)
+          this.src = new VideoSource(wire, api, url, this.item.sharedAlbum)
           m.setMediaResourceLoaderDelegate(this.src)
         }
         await p.setMediaSource(m)

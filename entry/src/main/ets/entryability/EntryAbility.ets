@@ -1,5 +1,6 @@
 import { UIAbility, Want, AbilityConstant, Configuration, ConfigurationConstant } from '@kit.AbilityKit'
 import { window } from '@kit.ArkUI'
+import { SafeInsets } from '../core/Layout'
 
 export default class EntryAbility extends UIAbility {
   private mainWindow?: window.Window
@@ -34,7 +35,26 @@ export default class EntryAbility extends UIAbility {
     } catch (_) {}
   }
 
+  private updateInsets = (): void => {
+    const win = this.mainWindow
+    if (!win) return
+    const insets = new SafeInsets()
+    try {
+      const ui = win.getUIContext()
+      for (const type of [window.AvoidAreaType.TYPE_SYSTEM, window.AvoidAreaType.TYPE_CUTOUT,
+        window.AvoidAreaType.TYPE_NAVIGATION_INDICATOR]) {
+        try {
+          const area = win.getWindowAvoidArea(type)
+          insets.include(ui.px2vp(area.topRect.height), ui.px2vp(area.bottomRect.height),
+            ui.px2vp(area.leftRect.width), ui.px2vp(area.rightRect.width))
+        } catch (_) {}
+      }
+      AppStorage.setOrCreate('safeInsets', insets)
+    } catch (_) {}
+  }
+
   onForeground(): void {
+    this.updateInsets()
     this.applySystemBar(this.context.config.colorMode)
     AppStorage.setOrCreate('foreground', true)
   }
@@ -44,17 +64,22 @@ export default class EntryAbility extends UIAbility {
   onWindowStageCreate(stage: window.WindowStage): void {
     try {
       this.mainWindow = stage.getMainWindowSync()
-      this.mainWindow.setWindowLayoutFullScreen(true).catch(() => {})
+      this.mainWindow.setWindowLayoutFullScreen(true).then(this.updateInsets).catch(() => {})
+      this.mainWindow.on('avoidAreaChange', this.updateInsets)
+      this.mainWindow.on('windowSizeChange', this.updateInsets)
       this.applySystemBar(this.context.config.colorMode)
     } catch (_) {}
-    try { stage.loadContent('pages/Index') } catch (_) {}
+    try { stage.loadContent('pages/Index').then(this.updateInsets).catch(() => {}) } catch (_) {}
   }
 
   onWindowStageDestroy(): void {
+    try { this.mainWindow?.off('avoidAreaChange', this.updateInsets) } catch (_) {}
+    try { this.mainWindow?.off('windowSizeChange', this.updateInsets) } catch (_) {}
     this.mainWindow = undefined
   }
 
   onConfigurationUpdate(newConfig: Configuration): void {
+    this.updateInsets()
     this.applySystemBar(newConfig.colorMode ?? this.context.config.colorMode)
   }
 }
