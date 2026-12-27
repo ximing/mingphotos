@@ -262,7 +262,8 @@ export class Wire implements Transport {
     return cached
   }
 
-  rangeWithCancel(url: string, h: Record<string, string>, start: number, count: number): Cancelable<Part> {
+  rangeWithCancel(url: string, h: Record<string, string>, start: number, count: number,
+    formBody: string = ''): Cancelable<Part> {
     if (this.compactMovie && this.compactUrl !== url) {
       this.clearCompact()
     }
@@ -273,7 +274,7 @@ export class Wire implements Transport {
       }
     }
     const call = new ActiveCall((): boolean => this.closed)
-    const promise = this.runRange(url, h, start, count, call)
+    const promise = this.runRange(url, h, start, count, call, formBody)
     return {
       promise: promise,
       cancel: (): void => { call.cancel() }
@@ -281,8 +282,9 @@ export class Wire implements Transport {
   }
 
   private async runRange(url: string, h: Record<string, string>, start: number, count: number,
-    call: ActiveCall): Promise<Part> {
+    call: ActiveCall, formBody: string): Promise<Part> {
     const reqHeaders = copyHeaders(h)
+    if (formBody) reqHeaders['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8'
     reqHeaders['Range'] = 'bytes=' + start + '-' + (start + count - 1)
     reqHeaders['Accept-Encoding'] = 'identity'
     // A NAS can ignore Range and reply with the entire original. Enforce the
@@ -292,7 +294,9 @@ export class Wire implements Transport {
     let used = 0
     let overflow = false
     const buildRequest = (_useLanDns: boolean): rcp.Request => {
-      const request = new rcp.Request(url, 'GET', reqHeaders)
+      // Keep the distinct player URL as the compact movie cache key.
+      const request = formBody ? new rcp.Request(url.split('?')[0], 'POST', reqHeaders, formBody) :
+        new rcp.Request(url, 'GET', reqHeaders)
       request.destination = (chunk: ArrayBuffer): void => {
         if (overflow || !chunk.byteLength) return
         const required = used + chunk.byteLength

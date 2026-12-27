@@ -23,10 +23,10 @@ export class VideoSource implements media.MediaSourceLoader {
   private wire: Wire
   private api: Photos
   private url: string
-  private sharedAlbum: number
+  private formBody: string
 
-  constructor(wire: Wire, api: Photos, url: string, sharedAlbum: number = 0) {
-    this.sharedAlbum = sharedAlbum
+  constructor(wire: Wire, api: Photos, url: string, formBody: string = '') {
+    this.formBody = formBody
     this.wire = wire
     this.api = api
     this.url = url
@@ -108,7 +108,8 @@ export class VideoSource implements media.MediaSourceLoader {
         }
       } else {
         this.clearCache(h)
-        const task = this.wire.rangeWithCancel(this.url, this.api.headers(this.sharedAlbum), cursor, Math.min(1024 * 1024, end - cursor))
+        const task = this.wire.rangeWithCancel(this.url, this.api.headers(), cursor,
+          Math.min(1024 * 1024, end - cursor), this.formBody)
         h.cancel = task.cancel
         let part: Part
         try {

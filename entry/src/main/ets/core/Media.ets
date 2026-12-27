@@ -389,19 +389,15 @@ export class Library {
       } catch (_) { throw new Error('演示资源暂不可用') }
     }
     if (!this.api || !this.wire || f.sample) throw new Error('请重新连接')
-    if (size === 'movie') {
-      const task = this.wire.bytesWithCancel(this.api.video(f), this.api.headers(f.sharedAlbum))
-      onCancel?.(task.cancel)
-      try { return await task.promise } finally { onCancel?.(undefined) }
-    }
     if (size === 'full' && f.size > 45 * 1024 * 1024) throw new Error('原图超过 45 MB，请查看高清预览')
-    const body = size === 'full' && f.sharedAlbum ? this.api.sharedOriginal(f) : ''
-    const url = body ? this.api.mediaEndpoint() : size === 'full' ? this.api.original(f) : this.api.thumbnail(f, size)
-    const task = this.wire.bytesWithCancel(url, this.api.headers(f.sharedAlbum), body)
+    const body = this.api.sharedForm(f, size)
+    const url = body ? this.api.mediaEndpoint() : size === 'movie' ? this.api.video(f) :
+      size === 'full' ? this.api.original(f) : this.api.thumbnail(f, size)
+    const task = this.wire.bytesWithCancel(url, this.api.headers(), body)
     onCancel?.(task.cancel)
     let data: ArrayBuffer
     try { data = await task.promise } finally { onCancel?.(undefined) }
-    if (!isImage(data)) throw new Error('未取得图片，可能缺少预览或会话已过期')
+    if (size !== 'movie' && !isImage(data)) throw new Error('未取得图片，可能缺少预览或会话已过期')
     return data
   }
 

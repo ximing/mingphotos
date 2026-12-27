@@ -90,7 +90,10 @@ test('received album uses its invitation on all pages and isolates requests with
     list([{id:73,type:'video'}]),list([photosInAlbum[0]]),list([photosInAlbum[0]])])
   const albums = (await photos.albums(true,0)).albums
   assert.equal(albums[0].received,true)
-  assert.equal(photos.headers(albums[0].cover.sharedAlbum)['X-SYNO-SHARING'],'invite-one')
+  const cover = new URLSearchParams(photos.sharedForm(albums[0].cover,'sm'))
+  assert.equal(cover.get('passphrase'),'"invite-one"')
+  assert.equal(cover.get('id'),'17')
+  assert.equal(cover.get('api'),'SYNO.Foto.Thumbnail')
   const first = await photos.albumItems(9,0,true)
   const video = (await photos.albumItems(9,first.count,true)).frames[0]
   const other = (await photos.albumItems(10,0,true)).frames[0]
@@ -99,19 +102,25 @@ test('received album uses its invitation on all pages and isolates requests with
     assert.equal(calls[index].method,'list')
     assert.equal(calls[index].passphrase,JSON.stringify(phrase))
     assert.equal(calls[index].album_id,undefined)
-    assert.equal(sentHeaders[index]['X-SYNO-SHARING'],phrase)
+    assert.equal(sentHeaders[index]['X-SYNO-SHARING'],undefined)
   }
   assert.equal(calls[2].offset,String(PAGE_SIZE))
   assert.equal(video.video(),true)
-  assert.equal(photos.headers(other.sharedAlbum)['X-SYNO-SHARING'],'invite-two')
-  assert.equal(photos.headers(owned.sharedAlbum)['X-SYNO-SHARING'],undefined)
+  assert.equal(new URLSearchParams(photos.sharedForm(other,'xl')).get('passphrase'),'"invite-two"')
+  assert.equal(photos.sharedForm(owned,'sm'),'')
+  for(const size of ['sm','m','xl','full','movie']){
+    const body=new URLSearchParams(photos.sharedForm(video,size))
+    assert.equal(body.get('passphrase'),'"invite-one"')
+    assert.equal(body.get('album_id'),null)
+  }
+  assert.equal(new URLSearchParams(photos.sharedForm(video,'movie',true)).get('method'),'streaming')
   assert.equal(calls[4].album_id,'9')
   assert.equal(sentHeaders[4]['X-SYNO-SHARING'],undefined)
-  assert.equal(new URLSearchParams(photos.sharedOriginal(first.frames[0])).get('passphrase'),'"invite-one"')
+  assert.equal(new URLSearchParams(photos.sharedForm(first.frames[0],'full')).get('passphrase'),'"invite-one"')
   assert.doesNotMatch(JSON.stringify([albums,first,video,photos.video(video),photos.thumbnail(other,'sm')]),/invite-one|invite-two/)
   assert.doesNotMatch(sanitizeDiag('X-SYNO-SHARING: invite-one passphrase="invite-two"'), /invite-one|invite-two/)
   await photos.logout()
-  assert.throws(()=>photos.sharedOriginal(first.frames[0]),/刷新/)
+  assert.throws(()=>photos.sharedForm(first.frames[0],'full'),/刷新/)
 })
 
 test('metadata supplies missing access, retries a false empty page once, keeps paging on the selected API', async () => {
@@ -134,7 +143,7 @@ test('ID-only invitations stay scoped and revoked or unavailable shares never ap
   await photos.albums(true,0)
   const received = (await photos.albumItems(3,0,true)).frames[0]
   assert.equal(calls[2].album_id,'3')
-  assert.equal(new URLSearchParams(photos.sharedOriginal(received)).get('album_id'),'3')
+  assert.equal(new URLSearchParams(photos.sharedForm(received,'full')).get('album_id'),'3')
   assert.equal(calls[2].passphrase,undefined)
   await assert.rejects(photos.albumItems(4,0,true),/权限/)
   await assert.rejects(photos.albumItems(5,0,true),/未能读取/)

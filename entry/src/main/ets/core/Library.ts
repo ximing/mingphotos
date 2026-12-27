@@ -308,12 +308,10 @@ export class Photos {
     this.wire = wire
   }
 
-  headers(sharedAlbum: number = 0): Record<string, string> {
+  headers(): Record<string, string> {
     if (!this.sid) throw new Error('请先连接群晖')
     const h: Record<string, string> = { 'Cookie': 'id=' + this.sid }
     if (this.token) h['X-SYNO-TOKEN'] = this.token
-    const phrase = sharedAlbum ? this.invitations.get(sharedAlbum)?.phrase : ''
-    if (phrase) h['X-SYNO-SHARING'] = phrase
     return h
   }
 
@@ -429,7 +427,9 @@ export class Photos {
     // The two selectors are mutually exclusive. Never retry without an album scope.
     if (invite?.phrase) args['passphrase'] = JSON.stringify(invite.phrase)
     else args['album_id'] = String(albumId)
-    const h = this.headers(received ? albumId : 0)
+    // The user is already logged in. The public-link sharing header would
+    // select a different DSM session and make an invited album fail with 101.
+    const h = this.headers()
     let result = await this.wire.post(this.url, h, form(args))
     if (invite && !invite.version && offset === 0) {
       const unsupported = !result.success && [104, 120].includes(result.error?.code ?? 0)
@@ -511,14 +511,22 @@ export class Photos {
       id: String(f.unitId || f.id), cache_key: f.cache, type: 'unit', size: size})
   }
 
-  // Send a shared original as a form POST so the invitation is never part of
-  // the URL. AVPlayer uses a scoped URL and the per-album headers for ranges.
-  sharedOriginal(f: Frame): string {
+  // Invitations belong in the same authenticated form as the selected media
+  // operation. Keep them out of player URLs, cache keys and session headers.
+  sharedForm(f: Frame, size: string, alternate: boolean = false): string {
+    if (!f.sharedAlbum) return ''
     const invite = this.invitations.get(f.sharedAlbum)
-    if (!f.sharedAlbum || !invite) throw new Error('请返回相册列表刷新共享信息')
-    const args: Record<string, string> = {
-      api: 'SYNO.Foto.Download', version: '2', method: 'download',
-      item_id: JSON.stringify([f.id]), download_type: 'source', force_download: 'true'
+    if (!invite) throw new Error('请返回相册列表刷新共享信息')
+    let args: Record<string, string>
+    if (size === 'full' || (size === 'movie' && f.video() && !alternate)) {
+      args = {api: 'SYNO.Foto.Download', version: '2', method: 'download',
+        item_id: JSON.stringify([f.id]), download_type: 'source', force_download: 'true'}
+    } else if (size === 'movie') {
+      args = {api: this.prefix(false) + 'Streaming', version: '1', method: 'streaming',
+        id: String(f.id), type: '"item"', quality: '"high"', use_mov: 'true'}
+    } else {
+      args = {api: this.prefix(false) + 'Thumbnail', version: '2', method: 'get',
+        id: String(f.unitId || f.id), cache_key: f.cache, type: 'unit', size: size}
     }
     if (invite.phrase) args['passphrase'] = JSON.stringify(invite.phrase)
     else args['album_id'] = String(f.sharedAlbum)
