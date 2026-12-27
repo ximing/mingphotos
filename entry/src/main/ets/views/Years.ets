@@ -1,5 +1,5 @@
 import { Frame, isSessionExpired } from '../core/Library'
-import { PhotoYear } from '../core/Gallery'
+import { PhotoYear, yearSlots } from '../core/Gallery'
 import type { PhotoMode } from '../core/Gallery'
 import { Library } from '../core/Media'
 import { Feed, Thumb } from './Feed'
@@ -30,10 +30,35 @@ export struct PhotoModes {
   }
 }
 
+@Observed
+class YearPicture {
+  stamp: number
+  frame?: Frame
+  constructor(stamp: number) { this.stamp = stamp }
+}
+
 class YearLine {
-  frames: Frame[] = []
+  first: number = 0
+  pictures: YearPicture[] = []
   blanks: number[] = []
-  key(): string { return this.frames.map((f: Frame) => f.key()).join('-') + ':' + this.blanks.length }
+}
+
+@Component
+struct YearCell {
+  @ObjectLink picture: YearPicture
+  library?: Library
+  select: (stamp: number) => void = () => {}
+
+  build() {
+    Stack() {
+      if (this.picture.frame) {
+        Thumb({ library: this.library, item: this.picture.frame, compact: true, tile: true }).reuseId('year')
+      }
+    }.width('100%').aspectRatio(1).borderRadius(4).clip(true)
+      .backgroundColor($r('app.color.bg_thumb'))
+      .accessibilityText('查看' + (new Date(this.picture.stamp * 1000).getUTCMonth() + 1) + '月')
+      .onClick(() => this.select(this.picture.frame?.stamp ?? this.picture.stamp))
+  }
 }
 
 @Component
@@ -44,12 +69,15 @@ struct YearCard {
   @Prop columns: number = 8
   select: (stamp: number) => void = () => {}
   expired: () => void = () => {}
-  @State private frames: Frame[] = []
+  private pictures: YearPicture[] = []
   @State private loading: boolean = false
   @State private failed: boolean = false
   private generation: number = 0
 
-  aboutToAppear(): void { this.load() }
+  aboutToAppear(): void {
+    this.pictures = yearSlots(this.year).map((stamp: number) => new YearPicture(stamp))
+    this.load()
+  }
   aboutToDisappear(): void { ++this.generation }
 
   // Only visible years fetch previews. Read months in order, capped at four
@@ -59,13 +87,20 @@ struct YearCard {
     const id = ++this.generation
     this.loading = true
     this.failed = false
-    this.frames = []
+    let start = 0
     for (const month of this.year.months) {
+      const base = start
+      const count = Math.min(4, month.count)
+      start += count
+      if (this.pictures[base + count - 1]?.frame) continue
       try {
         const page = await this.library.dates(this.team,
           [{ start_time: month.start_time, end_time: month.end_time }], 0, 4)
         if (id !== this.generation) return
-        this.frames = this.frames.concat(page.frames.slice(0, 4))
+        for (let i = 0; i < count && i < page.frames.length; i++) {
+          this.pictures[base + i].frame = page.frames[i]
+        }
+        if (!page.frames.length) this.failed = true
       } catch (e) {
         if (id !== this.generation) return
         this.failed = true
@@ -77,10 +112,11 @@ struct YearCard {
 
   private lines(): YearLine[] {
     const rows: YearLine[] = []
-    for (let i = 0; i < this.frames.length; i += this.columns) {
+    for (let i = 0; i < this.pictures.length; i += this.columns) {
       const line = new YearLine()
-      line.frames = this.frames.slice(i, i + this.columns)
-      for (let slot = line.frames.length; slot < this.columns; slot++) line.blanks.push(slot)
+      line.first = i
+      line.pictures = this.pictures.slice(i, i + this.columns)
+      for (let slot = line.pictures.length; slot < this.columns; slot++) line.blanks.push(slot)
       rows.push(line)
     }
     return rows
@@ -93,27 +129,23 @@ struct YearCard {
         Text(this.year.count + ' 项').fontSize(13).fontColor($r('app.color.text_muted'))
         Blank()
         if (this.loading) {
-          LoadingProgress().height(18).width(18).color($r('app.color.brand_accent'))
+          LoadingProgress().height(16).width(16).color($r('app.color.brand_accent'))
+        } else if (this.failed) {
+          Text('重试').fontSize(13).fontColor($r('app.color.brand_text')).onClick(() => this.load())
         }
         SymbolGlyph($r('sys.symbol.chevron_right')).fontSize('15vp').fontColor([$r('app.color.text_muted')])
       }.width('100%').padding({ left: 4, right: 4, top: 15, bottom: 9 })
         .onClick(() => this.select(this.year.months[0].start_time))
       ForEach(this.lines(), (line: YearLine) => {
         Row({ space: 2 }) {
-          ForEach(line.frames, (frame: Frame) => {
-            Stack() {
-              Thumb({ library: this.library, item: frame, compact: true, tile: true }).reuseId('year')
-            }.layoutWeight(1).aspectRatio(1).borderRadius(4).clip(true)
-              .accessibilityText('查看' + (new Date(frame.stamp * 1000).getUTCMonth() + 1) + '月')
-              .onClick(() => this.select(frame.stamp))
-          }, (frame: Frame) => frame.key())
+          ForEach(line.pictures, (slot: YearPicture) => {
+            Column() {
+              YearCell({ library: this.library, picture: slot, select: this.select })
+            }.layoutWeight(1)
+          }, (_slot: YearPicture, i: number) => String(line.first + i))
           ForEach(line.blanks, (slot: number) => { Blank().layoutWeight(1) }, (slot: number) => String(slot))
         }.width('100%')
-      }, (line: YearLine) => line.key())
-      if (!this.loading && (this.failed || !this.frames.length)) {
-        Button('重新加载代表图').fontSize(14).fontColor($r('app.color.brand_text'))
-          .backgroundColor($r('app.color.bg_chip')).onClick(() => this.load())
-      }
+      }, (line: YearLine) => this.columns + '-' + line.first)
     }.width('100%').padding({ bottom: 8 })
   }
 }
@@ -140,7 +172,7 @@ export struct Years {
     this.loading = true
     this.error = ''
     try {
-      const years = await this.library.gallery.years(this.team)
+      const years = await this.library.years(this.team)
       if (id !== this.generation) return
       this.count = years.length
       this.source.update(years)

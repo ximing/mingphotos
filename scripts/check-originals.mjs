@@ -9,6 +9,7 @@ const permissions = new Set(['ohos.permission.INTERNET', 'ohos.permission.GET_NE
 const endpoints = new Set([
   'SYNO.API.Auth', 'SYNO.Foto.', 'SYNO.FotoTeam.',
   'SYNO.Foto.Browse.Album', 'SYNO.Foto.Sharing.Misc', 'SYNO.Foto.Download',
+  'SYNO.Foto.Search.Search', 'SYNO.FotoTeam.Search.Search',
   'SYNO.Foto.Browse.Item', 'SYNO.FotoTeam.Browse.Item',
   'SYNO.Foto.Browse.Timeline', 'SYNO.FotoTeam.Browse.Timeline',
   'SYNO.Foto.Browse.Folder', 'SYNO.FotoTeam.Browse.Folder',
@@ -20,7 +21,7 @@ const endpoints = new Set([
 ])
 const readMethods = new Set([
   'login', 'logout', 'get', 'list', 'list_with_filter', 'download', 'streaming',
-  'getinfo', 'start', 'status', 'list_shared_with_me_album'
+  'list_item', 'getinfo', 'start', 'status', 'list_shared_with_me_album'
 ])
 
 // Keep quoted strings (including file://media/ URIs) while skipping comments.

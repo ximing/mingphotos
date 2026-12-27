@@ -867,3 +867,261 @@ test('offline folders can contain both subfolders and photos, and navigating up 
   assert.equal(child.parent.parent,root)
   assert.deepEqual(child.ranges(),[])
 })
+
+const {SearchQuery, keywordPage, searchNames, searchMedia} = await import('../entry/src/main/ets/core/Search.ets')
+const {BrowseCache, restoredPreviews} = await import('../entry/src/main/ets/core/BrowseCache.ts')
+const {yearSlots} = await import('../entry/src/main/ets/core/Gallery.ts')
+
+test('NAS keyword search uses the active space and raw pagination, not substring filtering of tag hits', async()=>{
+  const list=Array.from({length:PAGE_SIZE},(_,i)=>row(i+1,i?'photo':'video'))
+  list[2].id=0
+  const {api,wire,seen}=await galleryMock(get({list}),get({list:[]}))
+  const query=new SearchQuery(' 海 边  2024年12月 ', 'video')
+  const page=await searchMedia({api,wire},true,{},new SmartView(),-1,query,0)
+  assert.equal(query.keyword,'海 边')
+  assert.deepEqual(page.frames.map(f=>f.key()),['s1'])
+  assert.equal(page.more,true)
+  assert.equal(page.count,PAGE_SIZE)
+  assert.equal(seen[0].method,'list_item')
+  assert.equal(seen[0].api,'SYNO.FotoTeam.Search.Search')
+  assert.equal(seen[0].keyword,JSON.stringify(query.keyword))
+  assert.equal(seen[0].sort_by,'"takentime"')
+  assert.equal(seen[0].version,'7')
+  assert.equal(seen[0].limit,String(PAGE_SIZE))
+  assert.equal(seen[0].item_type,undefined)
+  assert.equal((await keywordPage(api,wire,false,'A&B "quoted"',page.count)).count,0)
+  assert.equal(seen[1].api,'SYNO.Foto.Search.Search')
+  assert.equal(seen[1].offset,String(PAGE_SIZE))
+  assert.equal(JSON.parse(seen[1].keyword),'A&B "quoted"')
+})
+
+test('search retries only incompatible versions, fails closed on denied access or malformed responses',async()=>{
+  const {api,wire,seen}=await galleryMock(fail(104),get({list:book}),fail(119),fail(105),get({}),fail(102))
+  const read=()=>keywordPage(api,wire,false,'x',0)
+  assert.equal((await read()).frames.length,3)
+  assert.equal(seen[1].version,'1')
+  assert.equal(seen[0].keyword,seen[1].keyword)
+  await assert.rejects(read,/失效/)
+  await assert.rejects(read,/权限/)
+  await assert.rejects(read,/无法识别/)
+  await assert.rejects(read,/不支持/)
+  await assert.rejects(()=>keywordPage(api,wire,true,' ',0),/关键词/)
+  assert.equal(seen.length,6)
+})
+
+test('folder, received album and smart group searches never widen to the whole space or mutate a cached page',async()=>{
+  const page={count:72,more:true,frames:book.map(r=>frameFrom(r,false))}
+  const calls=[]
+  const lib={
+    api:{}, wire:{},
+    async albumItems(id,offset,received){ calls.push(['album',id,offset,received]);return page },
+    smart:{async items(view,offset){calls.push([view.kind,view.group.id,offset]);return page}},
+    gallery:{
+      async folders(team,id,offset){calls.push(['root',team,id,offset]);return {id:22}},
+      async files(team,id,offset){calls.push(['files',team,id,offset]);return page}
+    },
+    async dates(team,range,offset){calls.push(['dates',team,range[0].start_time,offset]);return page}
+  }
+  const search=(album,group,folder,text,kind)=>searchMedia(lib,false,album,group,folder,new SearchQuery(text,kind),72)
+  const empty=new SmartView()
+  const album=await search({id:8,received:true},empty,-1,'2024-12 IMG 09','live')
+  assert.deepEqual(album.frames.map(f=>f.id),[22])
+  const sparse=await search({},new SmartView('tags',false,{id:7}),-1,'xyz','')
+  assert.equal(sparse.frames.length,0)
+  assert.equal(sparse.count,72)
+  assert.equal(sparse.more,true)
+  assert.equal((await search({},empty,0,'img 2025','')).frames.length,0)
+  assert.equal((await search({},empty,4,'IMG 2024-12-25','video')).frames.length,1)
+  assert.equal((await search({},empty,-1,'2024年12月','photo')).frames.length,1)
+  assert.equal(page.frames.length,3)
+  assert.deepEqual(calls,[['album',8,72,true],['tags',7,72],['root',false,0,0],['files',false,22,72],
+    ['files',false,4,72],['dates',false,Date.UTC(2024,11,1)/1000,72]])
+})
+
+test('matching album and group names keeps the receiving album flag and smart view space',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ming-search-'))
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+  const lib=new Library({cacheDir:root,filesDir:root})
+  const shared=await searchNames(lib,'received',false,'海',0)
+  assert.equal(shared.hits.length,1)
+  assert.equal(shared.hits[0].album.received,true)
+  assert.equal((await searchNames(lib,'mine',false,'海',0)).hits.length,0)
+  for(const scope of ['people','places','tags']){
+    const all=await searchNames(lib,scope,true,'',0)
+    assert.ok(all.hits.length)
+    const match=await searchNames(lib,scope,true,all.hits[0].title,0)
+    assert.equal(match.hits[0].view.kind,scope)
+    assert.equal(match.hits[0].view.team,true)
+    assert.equal(match.hits[0].view.group.id,all.hits[0].view.group.id)
+  }
+  for(let i=0;i<10;i++)lib.rememberSearch('word'+i)
+  lib.rememberSearch(' word5 ')
+  lib.rememberSearch('   ')
+  assert.equal(lib.searches.length,8)
+  assert.equal(lib.searches[0],'word5')
+  assert.equal(new Set(lib.searches).size,8)
+  lib.close()
+  assert.deepEqual(lib.searches,[])
+})
+
+test('year layout reserves its final number of slots before any monthly samples arrive',async()=>{
+  const {gallery}=await galleryMock(get({section:[{list:[
+    {year:2025,month:2,day:2,item_count:1},{year:2025,month:4,day:3,item_count:501},
+    {year:2025,month:3,day:3,item_count:3},{year:2025,month:1,day:1,item_count:2}
+  ]}]}))
+  const year=(await gallery.years(false))[0]
+  const slots=yearSlots(year)
+  assert.deepEqual(slots.map(stamp=>new Date(stamp*1000).getUTCMonth()+1),[4,4,4,4,3,3,3,2,1,1])
+  assert.equal(Math.ceil(slots.length/8),2)
+  assert.equal(slots[8],year.months[3].start_time)
+})
+
+test('metadata cache coalesces reads, evicts by recency, expires after 90s and never caches failures',async()=>{
+  let calls=0
+  const read=async()=>++calls
+  const memo=new BrowseCache(2)
+  const a=memo.get('a',read,0)
+  assert.equal(memo.get('a',read,1),a)
+  assert.equal(await memo.get('b',read,2),2)
+  assert.equal(await memo.get('a',read,3),1)
+  assert.equal(await memo.get('c',read,4),3)
+  assert.equal(await memo.get('b',read,5),4)
+  assert.equal(await memo.get('b',read,89999),4)
+  assert.equal(await memo.get('b',read,90005),5)
+  await assert.rejects(memo.get('error',async()=>{throw Error('retry')},1),/retry/)
+  assert.equal(await memo.get('error',read,2),6)
+  memo.clear()
+  assert.equal(await memo.get('b',read,90006),7)
+})
+
+test('cached timeline results are scoped by space and media type. Refresh also discards year and date reads',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ming-pages-'))
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+  const app=new Library({cacheDir:root,filesDir:root},'https://example.test')
+  respond=()=>({statusCode:200,toJSON:()=>granted()})
+  await app.api.login('a','b','')
+  let count=0
+  respond=()=>{count++;return {statusCode:200,toJSON:()=>get({list:book,section:[]})}}
+  const range=[{start_time:book[0].time-1,end_time:book[0].time+1}]
+  for(let i=0;i<2;i++){
+    await app.page(false,false,0)
+    await app.page(false,true,0)
+    await app.page(true,true,0)
+    await app.dates(false,range,0,4)
+    await app.dates(false,range)
+    await app.years(false)
+  }
+  assert.equal(count,6)
+  app.invalidatePages()
+  await app.page(true,true,0)
+  await app.dates(false,range,0,4)
+  await app.years(false)
+  assert.equal(count,9)
+  app.close()
+})
+
+test('the preview manifest rejects a different account, malformed keys, arbitrary paths and oversized files',()=>{
+  const valid={file:'1756345678901-1328-3.img',key:'0:p42:42:stamp:sm',size:321}
+  const items=[valid,{...valid,file:'../file.img'},{...valid,file:'1-1-2.img',key:'8:p99:10:s:sm'},
+    {...valid,file:'1-1-4.img',key:'0:p9:9:s:full'},{...valid,file:'1-1-5.img',key:'0:p4:4:s:sm',size:121*1024*1024}]
+  const text=JSON.stringify({owner:'A',items})
+  assert.deepEqual(restoredPreviews(text,'A'),[valid])
+  assert.deepEqual(restoredPreviews(text,'B'),[])
+  assert.deepEqual(restoredPreviews('{','A'),[])
+  assert.deepEqual(restoredPreviews(text,''),[])
+})
+
+test('reopening reuses only authenticated version-matched thumbnails. Logout and explicit clear invalidate them',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ming-browse-'))
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+  const ctx={cacheDir:root,filesDir:root}
+  const open=async()=>{
+    const lib=new Library(ctx,'example.test')
+    respond=()=>({statusCode:200,toJSON:()=>granted()})
+    await lib.api.login('a','b','')
+    return lib
+  }
+  const frame=frameFrom(row(17),false)
+  const first=await open()
+  first.setOwner('same')
+  let downloads=0
+  respond=()=>{downloads++;return {statusCode:200,body:buffer(image('scene1.jpg'))}}
+  const path1=await first.obtain(frame,'sm')
+  const unversioned=frameFrom(row(88),false)
+  unversioned.cache=''
+  const path2=await first.obtain(unversioned,'sm')
+  const path3=await first.obtain(frame,'m')
+  assert.equal(downloads,3)
+  first.rememberSearch('private-text')
+  first.close()
+  const index=path.join(root,'thumbs-v1','index.json')
+  const text=fs.readFileSync(index,'utf8')
+  assert.doesNotMatch(text,/private-text|IMG_|test-session|test-nonce|https:/)
+  assert.equal(JSON.parse(text).items.length,1)
+  assert.equal(fs.existsSync(path2),false)
+  assert.equal(fs.existsSync(path3),false)
+  const second=await open()
+  assert.equal(second.peekPicture(frame),'')
+  second.setOwner('same')
+  assert.equal(second.peekPicture(frame),pathToFileURL(path1).href)
+  assert.equal(await second.obtain(frame,'sm'),path1)
+  assert.equal(second.peekPicture(frameFrom(row(17),true)),'')
+  assert.equal(second.peekPicture(frame,'m'),'')
+  const changed=frameFrom(row(17),false)
+  changed.cache='updated'
+  assert.equal(second.peekPicture(changed),'')
+  changed.cache=frame.cache
+  changed.sharedAlbum=77
+  assert.equal(second.peekPicture(changed),'')
+  second.clearPreviews()
+  assert.equal(second.peekPicture(frame),'')
+  assert.equal(fs.existsSync(index),false)
+  assert.equal(fs.existsSync(path1),false)
+  respond=()=>({statusCode:200,body:buffer(image('scene1.jpg'))})
+  const after=await second.obtain(frame,'sm')
+  second.close(true)
+  assert.equal(fs.existsSync(index),false)
+  assert.equal(fs.existsSync(after),false)
+})
+
+test('switching accounts or eviction by the OS forces a cache miss and permits redownloading',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ming-account-'))
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+  const app=new Library({cacheDir:root,filesDir:root},'example.test')
+  respond=()=>({statusCode:200,toJSON:()=>granted()})
+  await app.api.login('a','b','')
+  const frame=frameFrom(row(2),false)
+  app.setOwner('A')
+  respond=()=>({statusCode:200,body:buffer(image('scene1.jpg'))})
+  fs.unlinkSync(await app.obtain(frame,'sm'))
+  assert.equal(app.peekPicture(frame),'')
+  const restored=await app.obtain(frame,'sm')
+  assert.ok(fs.existsSync(restored))
+  app.setOwner('B')
+  assert.equal(app.peekPicture(frame),'')
+  assert.equal(fs.existsSync(restored),false)
+  app.close(true)
+})
+
+test('clearing previews cancels shared in-flight and queued thumbnails before they can refill the cache',async t=>{
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ming-clear-'))
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+  const app=new Library({cacheDir:root,filesDir:root},'https://example.test')
+  respond=()=>({statusCode:200,toJSON:()=>granted()})
+  await app.api.login('a','b','')
+  app.setOwner('A')
+  let requests=0
+  let release
+  const waitForResponse=new Promise(resolve=>{release=resolve})
+  respond=async()=>{requests++;await waitForResponse;return {statusCode:200,body:buffer(image('scene1.jpg'))}}
+  const frames=Array.from({length:8},(_,i)=>frameFrom(row(i+1),false))
+  const completed=Promise.allSettled([...frames,frames[0]].map(f=>app.picture(f)))
+  app.clearPreviews()
+  release()
+  assert.ok((await completed).every(result=>result.status==='rejected'))
+  await wait(10)
+  assert.ok(requests<frames.length)
+  assert.ok(frames.every(f=>app.peekPicture(f)===''))
+  assert.equal(fs.readdirSync(path.join(root,'thumbs-v1')).length,0)
+  app.close(true)
+})

@@ -7,14 +7,14 @@ import { SmartView } from '../core/Smart'
 @Component
 export struct Albums {
   library?: Library
-  team: boolean = false
+  @Link team: boolean
   smart: (view: SmartView) => void = () => {}
   @State private compact: boolean = false
   @Prop @Watch('refresh') revision: number = 0
   @Prop visible: boolean = true
   open: (album: PhotoAlbum) => void = () => {}
   expired: () => void = () => {}
-  @State private shared: boolean = true
+  @Link @Watch('refresh') shared: boolean
   @State private loading: boolean = false
   @State private more: boolean = true
   @State private error: string = ''
@@ -73,7 +73,6 @@ export struct Albums {
       .onClick(() => {
         if (this.shared === shared) return
         this.shared = shared
-        this.refresh()
       })
   }
 
@@ -111,7 +110,7 @@ export struct Albums {
 
   build() {
     Column({ space: this.compact ? 7 : 14 }) {
-      SmartShelf({ library: this.library, team: this.team, revision: this.revision,
+      SmartShelf({ library: this.library, team: $team, revision: this.revision,
         compact: this.compact, select: this.smart })
       Row({ space: 8 }) {
         this.filter('共享给我', true)

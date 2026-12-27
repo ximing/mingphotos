@@ -68,6 +68,16 @@ export class PhotoYear {
   constructor(year: number) { this.year = year }
 }
 
+// Reserve the final geometry from Timeline.get before fetching any images.
+// Each response only fills its own slots. Failed months keep the same height.
+export function yearSlots(year: PhotoYear): number[] {
+  const stamps: number[] = []
+  for (const month of year.months) {
+    for (let i = 0; i < Math.min(month.count, 4); i++) stamps.push(month.start_time)
+  }
+  return stamps
+}
+
 interface DateCount { year: number; month: number; day: number; item_count: number }
 interface Section { list: DateCount[] }
 interface FolderThumb { unit_id?: number; cache_key?: string }

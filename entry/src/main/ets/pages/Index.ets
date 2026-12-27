@@ -2,7 +2,7 @@ import { PrivacySheet } from '../views/PrivacySheet'
 import { display } from '@kit.ArkUI'
 import { albumCapable, backupFor, forgetBackup } from '../core/Backup'
 import { BackupQueue, TransferView } from '../core/Queue'
-import { browse, dateQuery, TimeWindow, hingeFor, Hinge, navigationSize } from '../core/Discovery'
+import { TimeWindow, hingeFor, Hinge, navigationSize } from '../core/Discovery'
 import { loginLayout, SafeInsets } from '../core/Layout'
 import { BackupPane } from '../views/BackupPane'
 import { common } from '@kit.AbilityKit'
@@ -16,6 +16,8 @@ import type { Address } from '../core/Identity'
 import { Connect, ConfirmConnection, ReauthSheet } from '../views/Connect'
 import { Desk, MemoryCover } from '../views/Desk'
 import { Albums } from '../views/Albums'
+import { PhotoSearch } from '../views/PhotoSearch'
+import { NameHit } from '../core/Search'
 import { PhotoModes, Years } from '../views/Years'
 import { PhotoView, PhotoFolder } from '../core/Gallery'
 import type { PhotoMode } from '../core/Gallery'
@@ -62,11 +64,10 @@ struct Index {
   private moreFolders: boolean = true
   @State private frames: Frame[] = []
   @State private catalog: Frame[] = []
-  @State private filtered: Frame[] = []
   @State private search: boolean = false
-  @State private query: string = ''
-  @State private kind: string = ''
-  @State private narrowed: boolean = false
+  @State private searchRevision: number = 0
+  @State private received: boolean = true
+  @State private albumTeam: boolean = false
   @StorageProp('safeInsets') private insets: SafeInsets = new SafeInsets()
   @State private widthVp: number = 360
   @State private heightVp: number = 720
@@ -161,7 +162,7 @@ struct Index {
     if (this.diagOpen) { this.diagOpen = false; return true }
     if (this.settings) { this.settings = false; return true }
     if (this.showHistory) { this.showHistory = false; return true }
-    if (this.search) { this.hideSearch(); return true }
+    if (this.search) { this.search = false; return true }
     if (this.tab === 0 && this.photoView.parent) { this.backPhotos(); return true }
     if (this.tab === ALBUMS && (this.album.id || this.smart.kind)) { this.backAlbum(); return true }
     if (this.connected && this.tab !== 0) { this.changeTab(0); return true }
@@ -219,7 +220,10 @@ struct Index {
       this.pendingRetry = ''
       this.pendingSelection = undefined
       this.toast('会话已恢复')
-      if (retry === 'load') {
+      this.library?.invalidatePages()
+      if (retry === 'search' && this.search) {
+        this.searchRevision++
+      } else if (retry === 'load') {
         this.error = ''
         this.load()
       } else if (retry === 'selection' && sel) {
@@ -355,13 +359,14 @@ struct Index {
     this.queue?.close()
     this.queue = undefined
     this.showHistory = false
+    this.received = true
+    this.albumTeam = false
     this.album = new PhotoAlbum()
     this.smart = new SmartView()
     this.photoView = new PhotoView()
     this.folders = []
     this.transfer = new TransferView()
     this.catalog = []
-    this.filtered = []
     this.search = false
     const wasDemo = this.library?.demo
     this.active = -1
@@ -383,7 +388,7 @@ struct Index {
     this.more = false
     this.error = ''
     if (!wasDemo || this.openPick.startsWith('d')) this.openPick = ''
-    this.library?.close()
+    this.library?.close(true)
     this.library = undefined
     this.book?.clear()
     if (!wasDemo) {
@@ -411,7 +416,7 @@ struct Index {
   }
 
   private changeMode(mode: PhotoMode): void {
-    if (mode === this.photoView.mode && !this.photoView.parent && !this.search) return
+    if (mode === this.photoView.mode && !this.photoView.parent) return
     this.openPhotos(new PhotoView(mode))
   }
 
@@ -420,9 +425,9 @@ struct Index {
   }
 
   private openCell(index: number): void {
-    const frame = this.filtered[index]
+    const frame = this.frames[index]
     if (!frame) return
-    if (this.tab === 0 && this.photoView.mode === 'month' && !this.search) {
+    if (this.tab === 0 && this.photoView.mode === 'month') {
       this.openPhotos(this.photoView.zoom(frame.stamp))
     } else {
       this.active = index
@@ -472,7 +477,6 @@ struct Index {
       this.cursor += page.count
       this.frames = result
       if (this.tab === 0 && !this.folderMode() && !this.periods.length) this.catalog = result
-      this.applySearch()
       if (stuck) this.toast('群晖返回了重复页，已暂停翻页')
     } catch (e) {
       if (id === this.generation) {
@@ -484,37 +488,9 @@ struct Index {
     } finally { if (id === this.generation) this.loading = false }
   }
 
-  private applySearch(): void {
-    this.filtered = browse(this.frames, this.query, this.tab === 1 ? 'video' : this.kind)
-  }
-
-  private hideSearch(): void {
+  private reset(): void {
     this.search = false
-    this.kind = ''
-    this.query = ''
-    if (this.narrowed) this.reset()
-    else this.applySearch()
-  }
-
-  private requestDate(): void {
-    if (this.tab === ALBUMS || this.folderMode()) { this.applySearch(); return }
-    const ranges = dateQuery(this.query)
-    if (!ranges.length) { this.applySearch(); return }
-    this.periods = ranges
-    this.narrowed = true
-    this.reset(true)
-  }
-
-  private reset(preserveSearch: boolean = false): void {
-    if (!preserveSearch) {
-      this.search = false
-      this.query = ''
-      this.periods = []
-      this.kind = ''
-      this.narrowed = false
-    }
-    this.filtered = []
-    if (!this.narrowed && this.tab === 0) this.periods = this.photoView.ranges()
+    this.periods = this.tab === 0 ? this.photoView.ranges() : []
     this.folders = []
     this.folderId = this.photoView.folder?.id ?? 0
     this.folderCursor = 0
@@ -536,6 +512,7 @@ struct Index {
     }
     this.album = new PhotoAlbum()
     this.smart = new SmartView()
+    if (value === ALBUMS) this.albumTeam = this.team
     this.tab = value
     this.reset()
   }
@@ -691,61 +668,6 @@ struct Index {
       .backgroundColor($r('app.color.bg_page'))
   }
 
-  @Builder
-  chip(name: string, key: string) {
-    Button(name).padding({ left: this.headerWidth() < 360 ? 9 : 13, right: this.headerWidth() < 360 ? 9 : 13 })
-      .fontSize(13).fontColor(this.kind === key ? $r('app.color.brand_on_accent') : $r('app.color.brand_text')).height(32)
-      .backgroundColor(this.kind === key ? $r('app.color.brand_accent') : $r('app.color.bg_chip')).onClick(() => {
-        this.kind = key
-        this.applySearch()
-      })
-  }
-
-  private inlineSearch(): boolean {
-    return this.headerWidth() >= 640 && this.headerHeight() < 540
-  }
-
-  @Builder
-  searchBox() {
-    Column({ space: 8 }) {
-      Flex({ direction: this.inlineSearch() ? FlexDirection.Row : FlexDirection.Column, alignItems: ItemAlign.Start }) {
-        Row({ space: 6 }) {
-          TextInput({ text: this.query, placeholder: '文件名或日期，如 2025-08' })
-            .height(42).layoutWeight(1).fontSize(14)
-            .backgroundColor($r('app.color.bg_input')).caretColor($r('app.color.brand_accent'))
-            .fontColor($r('app.color.text_primary')).placeholderColor($r('app.color.text_muted'))
-            .enterKeyType(EnterKeyType.Search)
-            .onChange((text: string) => {
-              this.query = text
-              if (this.narrowed) { this.periods = []; this.narrowed = false; this.reset(true) }
-              this.applySearch()
-            }).onSubmit(() => this.requestDate())
-          if (this.tab !== ALBUMS && !this.folderMode() && dateQuery(this.query).length > 0 && !this.narrowed) {
-            Button('查日期').height(39).fontSize(13)
-              .fontColor($r('app.color.brand_on_accent')).backgroundColor($r('app.color.brand_accent'))
-              .onClick(() => this.requestDate())
-          }
-        }.width(this.tab === 0 && this.inlineSearch() ? '50%' : '100%').flexShrink(0)
-        if (this.tab === 0) {
-          Scroll() {
-            Row({ space: 7 }) {
-              this.chip('全部', '')
-              this.chip('照片', 'photo')
-              this.chip('动态', 'live')
-              this.chip('视频', 'video')
-              this.chip('DJI', 'dji')
-            }
-          }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).align(Alignment.Start)
-            .width(this.inlineSearch() ? '50%' : '100%').flexShrink(0)
-            .padding({ top: this.inlineSearch() ? 5 : 8, left: this.inlineSearch() ? 12 : 0 })
-        }
-      }.width('100%').height(this.tab === 0 && !this.inlineSearch() ? 82 : 42)
-      Text((this.narrowed ? '日期范围内' : '已加载 ' + this.frames.length + ' 项') +
-        '   ·   匹配 ' + this.filtered.length + ' 项' + (this.more ? '   ·   到底部可继续查找' : ''))
-        .fontColor($r('app.color.text_muted')).fontSize(12).width('100%')
-    }.padding({ left: 16, right: 16, top: 5, bottom: 4 }).width('100%')
-  }
-
   private pageTitle(): string {
     if (this.folderMode()) return this.photoView.folder?.name || '文件夹'
     if (this.tab === ALBUMS) return this.smart.title() || this.album.name || '相册'
@@ -795,15 +717,15 @@ struct Index {
           .backgroundColor($r('app.color.warn_bg')).fontColor($r('app.color.warn_text')).fontSize(13)
           .onClick(() => this.changeTab(3))
       }
-      if (this.showingItems()) {
-        if (this.search) { this.action($r('sys.symbol.xmark'), '收起搜索', () => this.hideSearch()) }
-        else { this.action($r('sys.symbol.magnifyingglass'), '搜索与筛选', () => { this.search = true }) }
+      if (this.tab < 2 || this.tab === ALBUMS) {
+        this.action($r('sys.symbol.magnifyingglass'), '搜索', () => { this.search = true })
       }
       if ((this.tab < 2 || this.tab === ALBUMS) && !this.library?.demo) {
         this.action($r('sys.symbol.arrow_clockwise'), '刷新', () => {
+          this.library?.invalidatePages()
           if (this.tab === ALBUMS && this.smart.kind && !this.smart.items()) this.smartRevision++
           else if (this.tab === ALBUMS && !this.showingItems()) this.albumRevision++
-          else this.reset(this.search)
+          else this.reset()
         })
       }
       this.action($r('sys.symbol.gearshape'), '连接设置', () => { this.settings = true })
@@ -817,8 +739,7 @@ struct Index {
   }
 
   private coverHeight(): number {
-    const search = this.search ? (this.tab !== 0 || this.inlineSearch() ? 77 : 117) : 0
-    return this.headerHeight() - (this.headerHeight() < 480 ? 140 : 170) - search
+    return this.headerHeight() - (this.headerHeight() < 480 ? 140 : 170)
   }
 
   // When the device is resting on its hinge, keep filters and navigation on
@@ -829,10 +750,9 @@ struct Index {
       Scroll() {
         Column() {
           this.topArea()
-          if (this.search) { this.searchBox() }
           if (this.coverHeight() >= 92) {
-            if (this.showingItems() && this.filtered.length) {
-              ForEach([this.filtered[0]], (f: Frame) => {
+            if (this.showingItems() && this.frames.length) {
+              ForEach([this.frames[0]], (f: Frame) => {
                 Column() {
                   MemoryCover({ library: this.library, frame: f })
                 }.width('100%').height(this.coverHeight()).borderRadius(18).clip(true)
@@ -858,20 +778,21 @@ struct Index {
       Column() {
         if (!this.folded()) {
           this.topArea()
-          if (this.search) { this.searchBox() }
         }
         Column() {
           if (this.tab === ALBUMS) {
-            Albums({ library: this.library, team: this.team, revision: this.albumRevision,
+            Albums({ library: this.library, team: $albumTeam, revision: this.albumRevision, shared: $received,
               visible: !this.album.id && !this.smart.kind,
               smart: (view: SmartView) => this.openSmart(view),
               open: (album: PhotoAlbum) => { this.album = album; this.reset() },
               expired: () => this.promptReauth('albums') })
             if (this.smart.kind && this.smart.kind !== 'recent') {
-              SmartGroups({ library: this.library, view: this.smart, revision: this.smartRevision,
-                visible: !this.smart.group,
-                select: (group: SmartGroup) => this.openSmart(new SmartView(this.smart.kind, this.smart.team, group)),
-                expired: () => this.promptReauth('smart') })
+              ForEach([this.smart.kind + '-' + this.smart.team], (scope: string) => {
+                SmartGroups({ library: this.library, view: new SmartView(this.smart.kind, this.smart.team),
+                  revision: this.smartRevision, visible: !this.smart.group,
+                  select: (group: SmartGroup) => this.openSmart(new SmartView(this.smart.kind, this.smart.team, group)),
+                  expired: () => this.promptReauth('smart') })
+              }, (scope: string) => scope)
             }
           }
           if (this.tab === 3) {
@@ -900,12 +821,12 @@ struct Index {
             }, (n: number) => 'years-' + n)
           } else if (this.showingItems()) {
             ForEach([this.generation], (n: number) => {
-              Timeline({ library: this.library!, frames: this.filtered, clips: this.tab === 1,
+              Timeline({ library: this.library!, frames: this.frames, clips: this.tab === 1,
                 monthly: this.tab === 0 && this.photoView.mode === 'month',
-                folders: this.search ? [] : this.folders,
+                folders: this.folders,
                 onFolder: (dir: PhotoFolder) => this.openPhotos(this.photoView.enter(dir)),
                 recent: this.smart.kind === 'recent', more: this.more, loading: this.loading,
-                search: this.search, error: this.error, empty: this.search ? '没有匹配项，试试其他关键词' :
+                error: this.error, empty:
                   this.folderMode() ? '此文件夹为空' :
                   this.smart.kind === 'recent' ? '近 30 天没有新添加的照片或视频' :
                   this.tab === ALBUMS ? '这个相册还没有照片或视频' : this.tab === 1 ? '这个空间还没有视频' : '这个空间还没有照片或视频',
@@ -913,7 +834,7 @@ struct Index {
             }, (n: number) => String(n))
           }
         }.layoutWeight(1).width('100%')
-        if (this.tab === 0 && !this.search) {
+        if (this.tab === 0) {
           PhotoModes({ mode: this.photoView.mode, select: (mode: PhotoMode) => this.changeMode(mode) })
         }
         if (!this.folded() && !this.rail()) { this.bottomBar() }
@@ -1002,7 +923,15 @@ struct Index {
       if (this.diagOpen) {
         this.diagSection()
       }
-      this.note('浏览与备份', '浏览只读，确认备份后才会写入个人空间。不会删除或覆盖原件。浏览缓存最多 120 MB，密码与登录会话仅在内存中使用。')
+      if (!this.library?.demo) {
+        Button('清除浏览缓存').fontSize(15).height(46).width('100%')
+          .backgroundColor($r('app.color.bg_chip')).fontColor($r('app.color.brand_text'))
+          .onClick(() => {
+            this.library?.clearPreviews()
+            this.toast('已清除浏览缓存和最近搜索')
+          })
+      }
+      this.note('浏览与备份', '浏览只读，确认备份后才会写入个人空间。不会删除或覆盖原件。浏览缓存最多 120 MiB，同一账号可复用缩略图，退出登录时清除，密码与登录会话仅在内存中使用。')
       if (!this.library?.demo) {
         this.note('本机备份记录', '按当前连接保留已校验的文件版本、名称、大小、动态状态、时间和目标路径，另存最近一批手选清单供重试。不会保存图库临时授权。')
       }
@@ -1071,12 +1000,36 @@ struct Index {
           fromCard: !!this.openPick, onSignIn: (pass: string, code: string, demo: boolean) => this.connect(pass, code, demo) })
       } else {
         this.gallery()
+        if (this.search) {
+          Stack({ alignContent: Alignment.TopStart }) {
+            Column() {
+              PhotoSearch({ library: this.library, team: this.tab === ALBUMS ? this.albumTeam : this.team,
+                album: this.album, smart: this.smart, folder: this.folderMode() ? this.folderId : -1,
+                albums: this.tab === ALBUMS, received: this.received, videos: this.tab === 1,
+                revision: this.searchRevision, expired: () => this.promptReauth('search'),
+                back: () => { this.search = false },
+                open: (frames: Frame[], index: number) => { this.single = frames; this.active = index },
+                select: (hit: NameHit) => {
+                  if (this.tab !== ALBUMS) this.albumTeam = this.team
+                  this.tab = ALBUMS
+                  if (hit.album) {
+                    this.received = hit.album.received
+                    this.album = hit.album
+                    this.smart = new SmartView()
+                    this.reset()
+                  } else if (hit.view) {
+                    this.openSmart(hit.view)
+                  }
+                } })
+            }.width(this.hinge.left || '100%').height(this.hinge.top || '100%')
+          }.width('100%').height('100%').backgroundColor($r('app.color.bg_page')).onClick(() => {})
+        }
         if (this.settings) { this.options() }
         if (this.policyMode === 'view') {
           PrivacySheet({ hinge: this.hinge, onAnswer: () => { this.policyMode = '' } })
         }
         if (this.active >= 0) {
-          Viewer({ library: this.library!, frames: this.single.length ? this.single : this.filtered,
+          Viewer({ library: this.library!, frames: this.single.length ? this.single : this.frames,
             initial: this.active, picks: this.selected, canLoad: this.showingItems() && this.more && !this.search,
             hinge: this.hinge, screenHeight: this.heightVp, screenWidth: this.widthVp,
             continuous: this.tab === 1, onClose: () => this.dismiss(), onNextPage: () => this.load(),

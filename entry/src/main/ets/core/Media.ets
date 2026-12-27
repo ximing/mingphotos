@@ -4,7 +4,9 @@ import { Frame, Photos, isImage, movieOffset, sampleFrames, Batch, AlbumPage, Ph
 import { SmartAlbums } from './Smart'
 import { Wire, RequestCanceledError } from './Wire'
 import type { Cancelable } from './Wire'
-import { Gallery } from './Gallery'
+import { Gallery, PhotoYear } from './Gallery'
+import { BrowseCache, previewFile, restoredPreviews } from './BrowseCache'
+import type { PreviewIndex, StoredPreview } from './BrowseCache'
 import { byDate } from './Dates'
 import type { TimeWindow } from './Discovery'
 import { yearsAgo, inside } from './Discovery'
@@ -92,6 +94,10 @@ export class Library {
   private user: string = ''
 
   setOwner(owner: string): void {
+    if (!this.demo && owner !== this.user) {
+      if (this.user) this.clearPreviews()
+      this.restorePreviews(owner)
+    }
     this.user = owner
     this.cues = []
     if (this.demo) return
@@ -138,7 +144,20 @@ export class Library {
   readonly gallery: Gallery
   readonly api?: Photos
   readonly demo: boolean
+  searches: string[] = []
+
+  rememberSearch(value: string): void {
+    const text = value.trim()
+    if (text) this.searches = [text].concat(this.searches.filter((old: string) => old !== text)).slice(0, 8)
+  }
+
   private cacheDir: string
+  private previewDir: string
+  private flushTimer: number = -1
+  private cacheEpoch: number = 0
+  private pages: BrowseCache<Batch> = new BrowseCache<Batch>(24)
+  private samplesByMonth: BrowseCache<Batch> = new BrowseCache<Batch>(120)
+  private yearIndex: BrowseCache<PhotoYear[]> = new BrowseCache<PhotoYear[]>(2)
   private closed: boolean = false
   private readonly unique: string = String(Date.now()) + '-' + String(Math.floor(Math.random() * 1e5))
   private serial: number = 0
@@ -155,6 +174,7 @@ export class Library {
     this.ctx = ctx
     this.origin = host
     this.cacheDir = ctx.cacheDir + '/previews'
+    this.previewDir = ctx.cacheDir + '/thumbs-v1'
     this.demo = !host
     if (this.demo) {
       this.sample = sampleFrames(new Date())
@@ -168,6 +188,89 @@ export class Library {
       if (!exists(this.cacheDir)) fs.mkdirSync(this.cacheDir)
     } catch (_) { throw new Error('无法访问浏览缓存，请检查设备可用空间') }
     this.cleanStaleCache()
+  }
+
+  // Only a successful sign-in calls setOwner. The index contains opaque
+  // cache keys and app-generated filenames, never URLs or session credentials.
+  private restorePreviews(owner: string): void {
+    const root = this.previewDir
+    try {
+      if (!exists(root)) fs.mkdirSync(root)
+      const path = root + '/index.json'
+      const saved = restoredPreviews(exists(path) ? fs.readTextSync(path) : '', owner)
+      const keep = new Set<string>()
+      for (const entry of saved) {
+        this.cache.set(entry.key, root + '/' + entry.file)
+        this.weights.set(entry.key, entry.size)
+        this.used += entry.size
+        keep.add(entry.file)
+      }
+      if (!saved.length) discard(path)
+      // The system may evict any cache file. Validate existence lazily on hit.
+      const prefix = this.unique + '-'
+      fs.listFile(root).then((names: string[]) => {
+        if (this.closed || this.user !== owner) return
+        for (const name of names) {
+          if (name.startsWith(prefix) || keep.has(name)) continue
+          if (previewFile(name) || /^\d+-\d+-\d+\.img\.\d+\.\d+\.tmp$/.test(name)) discardAsync(root + '/' + name)
+        }
+      }).catch(() => {})
+    } catch (_) {}
+  }
+
+  private writeIndex(): void {
+    if (this.flushTimer >= 0) clearTimeout(this.flushTimer)
+    this.flushTimer = -1
+    if (!this.user || this.demo) return
+    const items: StoredPreview[] = []
+    const root = this.previewDir + '/'
+    this.cache.forEach((path: string, key: string) => {
+      if (path.startsWith(root)) items.push({ key: key, file: path.slice(root.length), size: this.weights.get(key) ?? 0 })
+    })
+    const path = root + 'index.json'
+    const index: PreviewIndex = { owner: this.user, items: items }
+    try {
+      if (!items.length) { discard(path); return }
+      saveFile(path + '.tmp', JSON.stringify(index))
+      fs.renameSync(path + '.tmp', path)
+    } catch (_) { discard(path + '.tmp') }
+  }
+
+  private scheduleIndex(): void {
+    if (this.flushTimer >= 0 || this.closed || !this.user || this.demo) return
+    this.flushTimer = setTimeout(() => this.writeIndex(), 500)
+  }
+
+  invalidatePages(): void {
+    this.pages.clear()
+    this.samplesByMonth.clear()
+    this.yearIndex.clear()
+  }
+
+  clearPreviews(): void {
+    this.searches = []
+    this.cacheEpoch++
+    // Queued work must not populate a cleared cache or cross an account change.
+    for (const flight of Array.from(this.pending.values())) this.cancelFlight(flight)
+    this.invalidatePages()
+    if (this.flushTimer >= 0) clearTimeout(this.flushTimer)
+    this.flushTimer = -1
+    if (this.user && !this.demo) {
+      const root = this.previewDir + '/'
+      discard(root + 'index.json')
+      discard(root + 'index.json.tmp')
+      try {
+        for (const name of fs.listFileSync(this.previewDir)) {
+          if (previewFile(name)) discardAsync(root + name)
+        }
+      } catch (_) {}
+    }
+    for (const path of this.cache.values()) {
+      if (!path.startsWith(this.previewDir + '/')) discardAsync(path)
+    }
+    this.cache.clear()
+    this.weights.clear()
+    this.used = 0
   }
 
   private cleanStaleCache(): void {
@@ -225,6 +328,10 @@ export class Library {
     if (flight.settled || flight.canceled) return
     flight.refs = Math.max(0, flight.refs - 1)
     if (flight.refs > 0) return
+    this.cancelFlight(flight)
+  }
+
+  private cancelFlight(flight: Flight): void {
     flight.canceled = true
     if (this.pending.get(flight.key) === flight) this.pending.delete(flight.key)
     if (flight.queued) {
@@ -261,7 +368,12 @@ export class Library {
     })
   }
 
-  close(): void {
+  close(forget: boolean = false): void {
+    if (this.closed) return
+    if (forget) this.clearPreviews()
+    else this.writeIndex()
+    this.invalidatePages()
+    this.searches = []
     this.closed = true
     while (this.thumbTail) {
       const queued = this.popThumb()
@@ -290,7 +402,7 @@ export class Library {
     this.weights.clear()
     this.used = 0
     for (let i = 0; i < files.length; i++) {
-      discardAsync(files[i])
+      if (!files[i].startsWith(this.previewDir + '/')) discardAsync(files[i])
     }
     const session = this.wire
     if (this.api) {
@@ -299,7 +411,11 @@ export class Library {
   }
 
   async page(team: boolean, videos: boolean, offset: number, id: number = 0): Promise<Batch> {
-    if (this.api) return this.api.list(team, videos, offset, id)
+    if (this.api) {
+      const api = this.api
+      if (id || offset >= 3 * PAGE_SIZE) return api.list(team, videos, offset, id)
+      return this.pages.get('page:' + team + ':' + videos + ':' + offset, () => api.list(team, videos, offset))
+    }
     const b = new Batch()
     b.frames = this.sample.filter((f: Frame) => (!videos || f.video()) && (!id || f.id === id))
       .slice(offset, offset + PAGE_SIZE)
@@ -342,9 +458,20 @@ export class Library {
     return page
   }
 
+  years(team: boolean): Promise<PhotoYear[]> {
+    return this.yearIndex.get(String(team), () => this.gallery.years(team))
+  }
+
   async dates(team: boolean, ranges: TimeWindow[], offset: number = 0, limit: number = PAGE_SIZE): Promise<Batch> {
     if (this.closed || !ranges.length) throw new Error('无法查询此日期')
-    if (this.api && this.wire) return byDate(this.api, this.wire, this.origin, team, ranges, offset, limit)
+    if (this.api && this.wire) {
+      const api = this.api
+      const wire = this.wire
+      const query = () => byDate(api, wire, this.origin, team, ranges, offset, limit)
+      if (offset !== 0 || ranges.length !== 1) return query()
+      const key = 'date:' + team + ':' + JSON.stringify(ranges) + ':' + limit
+      return (limit === 4 ? this.samplesByMonth : this.pages).get(key, query)
+    }
     const b = new Batch()
     b.frames = this.sample.filter((f: Frame) => inside(f.stamp, ranges)).slice(offset, offset + limit)
     b.count = b.frames.length
@@ -358,7 +485,7 @@ export class Library {
   }
 
   private cacheKey(f: Frame, size: string): string {
-    return f.sharedAlbum + ':' + f.key() + ':' + f.cache + ':' + size
+    return f.sharedAlbum + ':' + f.key() + ':' + f.unitId + ':' + f.cache + ':' + size
   }
 
   peekPicture(f: Frame, size: string = 'sm'): string {
@@ -468,6 +595,7 @@ export class Library {
   }
 
   private async load(flight: Flight): Promise<string> {
+    const epoch = this.cacheEpoch
     const f = flight.frame
     const k = flight.key
     const size = flight.size
@@ -490,11 +618,14 @@ export class Library {
     if (this.closed) throw new Error('连接已关闭')
     if (flight.canceled) throw new RequestCanceledError()
     const movie = size === 'movie' || size === 'embedded'
-    const filePath = this.cacheDir + '/' + this.unique + '-' + String(++this.serial) + (movie ? '.mp4' : '.img')
+    const keep = !!this.user && !this.demo && size === 'sm' && !f.sharedAlbum &&
+      typeof f.cache === 'string' && /^[^:\r\n]{1,256}$/.test(f.cache) && exists(this.previewDir)
+    const dir = keep ? this.previewDir : this.cacheDir
+    const filePath = dir + '/' + this.unique + '-' + String(++this.serial) + (movie ? '.mp4' : '.img')
     await saveFileAsync(filePath, data)
-    if (this.closed) {
+    if (this.closed || epoch !== this.cacheEpoch || flight.canceled) {
       discardAsync(filePath)
-      throw new Error('连接已关闭')
+      throw new RequestCanceledError()
     }
     const prevPath = this.cache.get(k)
     if (prevPath && prevPath !== filePath) discardAsync(prevPath)
@@ -502,6 +633,7 @@ export class Library {
     this.cache.set(k, filePath)
     this.used += data.byteLength - (this.weights.get(k) ?? 0)
     this.weights.set(k, data.byteLength)
+    this.scheduleIndex()
     while (this.cache.size > 320 || this.used > 120 * 1024 * 1024) {
       let first = ''
       for (const key of this.cache.keys()) {

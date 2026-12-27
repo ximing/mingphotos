@@ -360,7 +360,7 @@ export struct Timeline {
           } else if (!this.frames.length && !this.folders.length) {
             SymbolGlyph($r('sys.symbol.picture')).fontSize('42vp').fontColor([$r('app.color.text_muted')])
             Text(this.empty).fontSize(15).fontColor($r('app.color.text_muted'))
-          } else {
+          } else if (!this.search) {
             Text(this.folders.length ? this.folders.length + ' 个文件夹 · ' + this.frames.length + ' 项媒体' : '共 ' + this.frames.length + ' 项').fontSize(12).fontColor($r('app.color.text_muted'))
           }
         }.width('100%').padding({ top: this.frames.length || this.folders.length ? 21 : 90, bottom: 24 })

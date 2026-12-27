@@ -59,7 +59,7 @@ struct SmartTile {
 @Component
 export struct SmartShelf {
   library?: Library
-  @State team: boolean = false
+  @Link team: boolean
   @Prop revision: number = 0
   @Prop compact: boolean = false
   select: (view: SmartView) => void = () => {}
