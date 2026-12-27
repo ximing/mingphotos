@@ -612,3 +612,101 @@ test('offline smart albums have navigable groups and recent additions from the b
     }
   }
 })
+
+test('person cover is a face, with a separate photo cache and the original group filter', async t=>{
+  const root = fs.mkdtempSync(path.join(os.tmpdir(),'person-cover-'))
+  t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
+  const app = new Library({cacheDir:root,filesDir:root},'example.test:5001')
+  respond=()=>({statusCode:200,toJSON:()=>granted()})
+  await app.api.login('a','b','')
+  const person={id:115,cover:21,additional:{thumbnail:{cache_key:'same'}}}
+  respond=()=>({statusCode:200,toJSON:()=>get({list:[person]})})
+  const group = (await app.smart.groups(new SmartView('people'),0)).groups[0]
+  const cover = group.cover
+  assert.equal(cover.portrait,true)
+  assert.equal(cover.id,21)
+  assert.equal(cover.team,false)
+  const other = frameFrom({id:21,additional:{thumbnail:{unit_id:21,cache_key:'same'}}},false)
+  assert.notEqual(cover.key(),other.key())
+  const requests=[]
+  respond=req=>{
+    const q=req.url.searchParams
+    requests.push([q.get('api'),q.get('id'),q.get('type'),q.get('cache_key'),q.get('size')])
+    assert.equal(req.headers.Cookie,'id=test-session')
+    assert.doesNotMatch(req.url.href,/test-session|test-nonce/)
+    return {statusCode:200,body:buffer(image('scene1.jpg'))}
+  }
+  const portrait=await app.picture(cover,'sm')
+  assert.equal(app.peekPicture(cover),portrait)
+  assert.equal(app.peekPicture(other),'')
+  const photo=await app.picture(other,'sm')
+  assert.notEqual(photo,portrait)
+  assert.equal(await app.picture(cover,'sm'),portrait)
+  assert.deepEqual(requests,[['SYNO.Foto.Thumbnail','21','face','same','sm'],
+    ['SYNO.Foto.Thumbnail','21','unit','same','sm']])
+  respond=req=>{
+    assert.equal(new URLSearchParams(req.content).get('person'),'[115]')
+    return {statusCode:200,toJSON:()=>get({list:[]})}
+  }
+  await app.smart.items(new SmartView('people',false,group),0)
+  respond=()=>({statusCode:200,toJSON:()=>get({})})
+  app.close()
+})
+
+test('people tile uses up to four visible portraits from the right space, never unrelated photos',async()=>{
+  const list = [{id:1,cover:35,show:false},{id:2,cover:33},{id:3,cover:33},{id:4,cover:0}]
+  const {smart,seen} = await smartMock(get({list}),get({list:[{id:5,cover:3,additional:{thumbnail:{unit_id:12,cache_key:'cache'}}}]}))
+  const portraits = await smart.covers(new SmartView('people',true))
+  assert.deepEqual(portraits.map(f=>f.key()),['sf33'])
+  assert.equal(seen[0].api,'SYNO.FotoTeam.Browse.Person')
+  assert.equal(seen[0].show_hidden,'false')
+  assert.equal(seen[0].limit,'4')
+  const group = (await smart.groups(new SmartView('people',true),0)).groups[0]
+  const api = new Photos('example.test',{post:async()=>get({})})
+  const q = new URL(api.thumbnail(group.cover,'sm')).searchParams
+  assert.equal(q.get('api'),'SYNO.FotoTeam.Thumbnail')
+  assert.equal(q.get('type'),'face')
+  assert.equal(q.get('id'),'3')
+  assert.equal(seen.length,2)
+})
+
+test('recent tile requests only thumbnails and observes the four image limit even on an oversized response',async()=>{
+  const list=[7,3,5,8,6,1].map(n=>row(n))
+  const {smart,seen}=await smartMock(get({list}))
+  const covers=await smart.covers(new SmartView('recent'))
+  assert.deepEqual(covers.map(f=>f.id),[7,3,5,8])
+  assert.equal(seen[0].api,'SYNO.Foto.Browse.RecentlyAdded')
+  assert.equal(seen[0].limit,'4')
+  assert.equal(seen[0].additional,'["thumbnail"]')
+})
+
+test('place and tag tiles use existing thumbnails or one scoped item, stop after space change, and stay empty when empty',async()=>{
+  for(const kind of ['places','tags']) {
+    const view=new SmartView(kind,true)
+    const groupList=get({list:[{id:11,cover:80,additional:{thumbnail:{unit_id:123,cache_key:'k'}}},
+      {id:12,item_count:5},{id:13,item_count:0},{id:14,item_count:1}]})
+    const {smart,seen}=await smartMock(groupList,get({list:[row(8)]}),fail(105),groupList,get({list:[]}))
+    const covers=await smart.covers(view)
+    assert.deepEqual(covers.map(f=>f.key()),['s123','s8'])
+    assert.equal(covers[0].portrait,false)
+    assert.equal(seen[0].limit,'4')
+    assert.equal(seen[1].api,'SYNO.FotoTeam.Browse.Item')
+    assert.equal(seen[1].limit,'1')
+    assert.equal(seen[1].additional,'["thumbnail"]')
+    assert.equal(kind==='places'?seen[1].geocoding_id:seen[1].general_tag,kind==='places'?'12':'[12]')
+    assert.equal(seen.length,3)
+    assert.deepEqual(await smart.covers(view,()=>false),[])
+    assert.equal(seen.length,4)
+    assert.deepEqual(await smart.covers(view),[])
+    assert.equal(seen.length,5)
+  }
+})
+
+test('demo tiles use four distinct bundled pictures each and demo portraits only for people',async()=>{
+  const smart = new SmartAlbums()
+  for(const kind of ['recent','people','places','tags']) {
+    const tile=await smart.covers(new SmartView(kind))
+    assert.equal(new Set(tile.map(f=>f.key())).size,4)
+    assert.ok(tile.every(f=>f.sample && f.portrait===(kind==='people')))
+  }
+})

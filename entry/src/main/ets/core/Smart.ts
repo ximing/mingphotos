@@ -53,6 +53,7 @@ interface GroupRow {
   id: number
   name?: string
   show?: boolean
+  cover?: number
   item_count?: number
   country?: string
   first_level?: string
@@ -60,7 +61,7 @@ interface GroupRow {
   additional?: GroupDetails
 }
 interface GroupDetails { thumbnail?: GroupThumb }
-interface GroupThumb { unit_id?: number; cache_key?: string }
+interface GroupThumb { unit_id?: number; face_id?: number; cache_key?: string }
 
 function clean(value?: string): string {
   return typeof value === 'string' ? value.trim() : ''
@@ -80,12 +81,17 @@ function groupFrom(row: GroupRow, view: SmartView): SmartGroup {
   }
   if (!group.name) group.name = '未命名' + smartTitle(view.kind) + ' ' + row.id
   const thumb = row.additional?.thumbnail
-  const unit = thumb?.unit_id ?? 0
-  if (Number.isSafeInteger(unit) && unit > 0 && typeof thumb?.cache_key === 'string' && thumb.cache_key) {
+  // Browse.Person.cover identifies a cropped face. Its ID is independent
+  // of both the group ID used for filtering and a regular photo unit ID.
+  const face = view.kind === 'people' ? row.cover || thumb?.face_id || 0 : 0
+  const portrait = Number.isSafeInteger(face) && face > 0
+  const id = portrait ? face : thumb?.unit_id ?? 0
+  if (Number.isSafeInteger(id) && id > 0) {
     const cover = new Frame()
-    cover.id = unit
-    cover.unitId = unit
-    cover.cache = thumb.cache_key
+    cover.portrait = portrait
+    cover.id = id
+    cover.unitId = portrait ? 0 : id
+    cover.cache = clean(thumb?.cache_key)
     cover.team = view.team
     cover.name = group.name
     group.cover = cover
@@ -128,11 +134,38 @@ export class SmartAlbums {
     return rows
   }
 
-  async groups(view: SmartView, offset: number): Promise<SmartPage> {
+  // Only fetch enough metadata to fill the four cells. Some Photos versions
+  // supply no unit thumbnail for a tag or place. Ask that group for one item.
+  async covers(view: SmartView, active: () => boolean = () => true): Promise<Frame[]> {
+    if (view.group || !view.kind) return []
+    if (view.kind === 'recent') return (await this.items(view, 0, 4)).frames.slice(0, 4)
+    const groups = (await this.groups(view, 0, 4)).groups.slice(0, 4)
+    const covers: Frame[] = []
+    const seen = new Set<string>()
+    for (const group of groups) {
+      if (!active()) return []
+      let cover = group.cover
+      if (!cover && view.kind !== 'people' && group.count !== 0) {
+        try {
+          const groupView = new SmartView(view.kind, view.team, group)
+          cover = (await this.items(groupView, 0, 1)).frames[0]
+        } catch (e) {
+          if (e instanceof SessionExpiredError) throw e
+          continue
+        }
+      }
+      if (!cover || seen.has(cover.key())) continue
+      seen.add(cover.key())
+      covers.push(cover)
+    }
+    return covers
+  }
+
+  async groups(view: SmartView, offset: number, limit: number = PAGE_SIZE): Promise<SmartPage> {
     checkOffset(offset)
     if (view.items() || !view.kind) throw new Error('请选择人物、位置或标签')
     const args: Record<string, string> = {method: 'list', version: '1',
-      limit: String(PAGE_SIZE), offset: String(offset), additional: '["thumbnail"]'}
+      limit: String(limit), offset: String(offset), additional: '["thumbnail"]'}
     if (view.kind === 'people') {
       args['api'] = view.team ? 'SYNO.FotoTeam.Browse.Person' : 'SYNO.Foto.Browse.Person'
       args['show_more'] = 'false'
@@ -146,7 +179,7 @@ export class SmartAlbums {
     const rows: GroupRow[] = await this.rows(args, view.kind)
     const page = new SmartPage()
     page.count = rows.length
-    page.more = page.count >= PAGE_SIZE
+    page.more = page.count >= limit
     for (const row of rows) {
       if (!row || !Number.isSafeInteger(row.id) || row.id < 1 || row.show === false) continue
       page.groups.push(groupFrom(row, view))
@@ -154,12 +187,13 @@ export class SmartAlbums {
     return page
   }
 
-  async items(view: SmartView, offset: number): Promise<Batch> {
+  async items(view: SmartView, offset: number, limit: number = PAGE_SIZE): Promise<Batch> {
     checkOffset(offset)
     const args: Record<string, string> = {
       api: view.team ? 'SYNO.FotoTeam.Browse.Item' : 'SYNO.Foto.Browse.Item',
-      method: 'list', version: '2', offset: String(offset), limit: String(PAGE_SIZE),
-      additional: '["thumbnail","resolution","video_meta"]', sort_direction: '"desc"'
+      method: 'list', version: '2', offset: String(offset), limit: String(limit),
+      additional: limit < PAGE_SIZE ? '["thumbnail"]' : '["thumbnail","resolution","video_meta"]',
+      sort_direction: '"desc"'
     }
     if (view.kind === 'recent') {
       args['api'] = view.team ? 'SYNO.FotoTeam.Browse.RecentlyAdded' : 'SYNO.Foto.Browse.RecentlyAdded'
@@ -182,7 +216,7 @@ export class SmartAlbums {
     const rows = await this.rows(args, view.kind)
     const page = new Batch()
     page.count = rows.length
-    page.more = page.count >= PAGE_SIZE
+    page.more = page.count >= limit
     for (const row of rows) {
       if (!row || !Number.isSafeInteger(row.id) || row.id < 1) continue
       const frame = frameFrom(row, view.team)
@@ -197,19 +231,28 @@ export class SmartAlbums {
   }
 }
 
-// The offline gallery uses only the six bundled samples.
+// Offline covers use the bundled scenes and illustrated avatars only.
 function demoGroups(view: SmartView, offset: number): SmartPage {
   const page = new SmartPage()
   if (offset) return page
-  const names = view.kind === 'people' ? ['小夏', '阿远'] :
-    view.kind === 'places' ? ['青岛', '大理', '千岛湖'] : ['日落', '旅行', '山林']
+  const names = view.kind === 'people' ? ['小夏', '阿远', '安安', '小林'] :
+    view.kind === 'places' ? ['青岛', '大理', '千岛湖', '霞浦'] : ['日落', '旅行', '山林', '海边']
   for (let i = 0; i < names.length; i++) {
     const group = new SmartGroup()
     group.id = i + 1
     group.name = names[i]
     const samples = demoItems(new SmartView(view.kind, false, group), 0).frames
     group.count = samples.length
-    if (view.kind !== 'people') group.cover = samples[0]
+    if (view.kind === 'people') {
+      const portrait = new Frame()
+      portrait.id = group.id
+      portrait.name = group.name
+      portrait.sample = i + 1
+      portrait.portrait = true
+      group.cover = portrait
+    } else {
+      group.cover = samples[0]
+    }
     page.groups.push(group)
   }
   page.count = page.groups.length
@@ -225,8 +268,8 @@ function demoItems(view: SmartView, offset: number): Batch {
     page.frames = [sample[5], sample[0], sample[3], sample[2], sample[4], sample[1]]
     page.frames.forEach((f: Frame, i: number) => { f.addedAt = now.getTime() - Math.floor(i / 3) * 86400000 })
   } else {
-    const lists = view.kind === 'people' ? [[1,3,4],[0,2,3]] :
-      view.kind === 'places' ? [[0,2,5],[3,4],[1]] : [[5,0],[2,1,5],[4,3]]
+    const lists = view.kind === 'people' ? [[1,3,4],[0,2,3],[2,5],[0,1]] :
+      view.kind === 'places' ? [[0,2],[3,4],[1],[5]] : [[5,0],[2,1,5],[4,3],[0,3]]
     const indices = lists[(view.group?.id ?? 0) - 1] ?? []
     page.frames = indices.map((i: number) => sample[i])
   }

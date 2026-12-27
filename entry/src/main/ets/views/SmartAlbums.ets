@@ -1,4 +1,4 @@
-import { isSessionExpired } from '../core/Library'
+import { Frame, isSessionExpired } from '../core/Library'
 import { Library } from '../core/Media'
 import { SmartGroup, SmartView, smartTitle } from '../core/Smart'
 import type { SmartKind } from '../core/Smart'
@@ -11,22 +11,83 @@ function symbolFor(kind: SmartKind): Resource {
 }
 
 @Component
+struct SmartTile {
+  library?: Library
+  kind: SmartKind = ''
+  @Prop @Watch('reload') team: boolean = false
+  @Prop @Watch('reload') revision: number = 0
+  @Prop compact: boolean = false
+  select: (view: SmartView) => void = () => {}
+  @State private covers: Frame[] = []
+  private generation: number = 0
+
+  aboutToAppear(): void { this.reload() }
+  aboutToDisappear(): void { ++this.generation }
+
+  async reload(): Promise<void> {
+    const id = ++this.generation
+    this.covers = []
+    if (!this.library) return
+    try {
+      const images = await this.library.smart.covers(new SmartView(this.kind, this.team),
+        () => id === this.generation)
+      if (id === this.generation) this.covers = images
+    } catch (_) {
+      // The shortcut stays usable. Opening it provides the full error and retry.
+    }
+  }
+
+  @Builder
+  cell(frame: Frame) {
+    Stack() {
+      Thumb({ library: this.library, item: frame, compact: true, tile: true }).reuseId('smartTile')
+    }.height('100%').layoutWeight(1).clip(true)
+  }
+
+  @Builder
+  pair(offset: number) {
+    Row({ space: 1.5 }) {
+      this.cell(this.covers[offset])
+      if (this.covers.length > offset + 1) { this.cell(this.covers[offset + 1]) }
+    }.width('100%').layoutWeight(1)
+  }
+
+  build() {
+    Column({ space: this.compact ? 3 : 7 }) {
+      Stack() {
+        if (this.covers.length) {
+          Column({ space: 1.5 }) {
+            this.pair(0)
+            if (this.covers.length > 2) { this.pair(2) }
+          }.width('100%').height('100%')
+        } else {
+          SymbolGlyph(symbolFor(this.kind)).fontSize(this.compact ? '20vp' : '28vp')
+            .fontColor([$r('app.color.brand_text')])
+        }
+      }.width('100%').aspectRatio(1).constraintSize({ maxHeight: this.compact ? 44 : 132 })
+        .borderRadius(this.compact ? 9 : 15).clip(true)
+        .backgroundColor(this.covers.length ? $r('app.color.bg_page') : $r('app.color.bg_chip'))
+      Text(smartTitle(this.kind)).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary'))
+        .minFontSize(10).maxFontSize(this.compact ? 12 : 14).maxLines(1)
+    }.width('100%').accessibilityGroup(true).accessibilityText(smartTitle(this.kind))
+      .onClick(() => this.select(new SmartView(this.kind, this.team)))
+  }
+}
+
+@Component
 export struct SmartShelf {
+  library?: Library
   @State team: boolean = false
-  demo: boolean = false
+  @Prop revision: number = 0
   @Prop compact: boolean = false
   select: (view: SmartView) => void = () => {}
 
   @Builder
   shortcut(kind: SmartKind) {
-    Column({ space: 5 }) {
-      SymbolGlyph(symbolFor(kind)).fontSize(this.compact ? '19vp' : '26vp')
-        .fontColor([$r('app.color.brand_text')])
-      Text(smartTitle(kind)).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary'))
-        .minFontSize(10).maxFontSize(13).maxLines(1)
-    }.height(this.compact ? 49 : 73).layoutWeight(1).justifyContent(FlexAlign.Center)
-      .borderRadius(16).backgroundColor($r('app.color.bg_surface')).accessibilityText(smartTitle(kind))
-      .onClick(() => this.select(new SmartView(kind, this.team)))
+    Column() {
+      SmartTile({ library: this.library, kind: kind, team: this.team, compact: this.compact,
+        revision: this.revision, select: this.select })
+    }.layoutWeight(1)
   }
 
   build() {
@@ -34,7 +95,7 @@ export struct SmartShelf {
       Row() {
         Text('智能相册').fontSize(17).fontColor($r('app.color.text_primary')).fontWeight(FontWeight.Bold)
         Blank()
-        if (!this.demo) {
+        if (!this.library?.demo) {
           Row({ space: 4 }) {
             Text(this.team ? '共享空间' : '个人空间').fontSize(13).fontColor($r('app.color.brand_text'))
             SymbolGlyph($r('sys.symbol.chevron_down')).fontSize('12vp').fontColor([$r('app.color.brand_text')])
@@ -42,7 +103,7 @@ export struct SmartShelf {
             .accessibilityText(this.team ? '共享空间，切换到个人空间' : '个人空间，切换到共享空间')
         }
       }.width('100%').padding({ left: 3, right: 3 })
-      Row({ space: 8 }) {
+      Row({ space: 10 }) {
         this.shortcut('recent')
         this.shortcut('people')
         this.shortcut('places')
@@ -121,8 +182,11 @@ export struct SmartGroups {
     Stack() {
       if (group.cover) {
         Thumb({ library: this.library, item: group.cover, compact: true })
+      } else if (this.view.kind === 'people') {
+        Text(group.name.slice(0, 1)).fontSize(24).fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.brand_text'))
       } else {
-        SymbolGlyph(symbolFor(this.view.kind)).fontSize(this.view.kind === 'people' ? '30vp' : '23vp')
+        SymbolGlyph(symbolFor(this.view.kind)).fontSize('23vp')
           .fontColor([$r('app.color.brand_text')])
       }
     }.width(side).height(side).borderRadius(this.view.kind === 'people' ? side / 2 : 12)

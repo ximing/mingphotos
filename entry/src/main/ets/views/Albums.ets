@@ -111,7 +111,8 @@ export struct Albums {
 
   build() {
     Column({ space: this.compact ? 7 : 14 }) {
-      SmartShelf({ team: this.team, demo: this.library?.demo ?? false, compact: this.compact, select: this.smart })
+      SmartShelf({ library: this.library, team: this.team, revision: this.revision,
+        compact: this.compact, select: this.smart })
       Row({ space: 8 }) {
         this.filter('共享给我', true)
         this.filter('我的相册', false)

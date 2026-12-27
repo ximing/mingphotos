@@ -7,3 +7,10 @@ export function sampleImage(n: number): Resource {
   if (n === 5) return $rawfile('scene5.jpg')
   return $rawfile('scene6.jpg')
 }
+
+export function samplePortrait(n: number): Resource {
+  if (n === 1) return $r('app.media.demo_portrait_1')
+  if (n === 2) return $r('app.media.demo_portrait_2')
+  if (n === 3) return $r('app.media.demo_portrait_3')
+  return $r('app.media.demo_portrait_4')
+}

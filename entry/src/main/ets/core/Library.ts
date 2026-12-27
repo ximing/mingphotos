@@ -115,9 +115,12 @@ export class Frame {
   height: number = 0
   seconds: number = 0
   unitId: number = 0
+  portrait: boolean = false
   cache: string = ''
   sample: number = 0
-  key(): string { return (this.sample ? 'd' : this.team ? 's' : 'p') + this.id }
+  key(): string {
+    return (this.sample ? 'd' : this.team ? 's' : 'p') + (this.portrait ? 'f' : '') + this.id
+  }
   video(): boolean { return this.kind === 'video' }
 }
 
@@ -559,7 +562,8 @@ export class Photos {
 
   thumbnail(f: Frame, size: string): string {
     return this.url + '?' + form({api: this.prefix(f.team) + 'Thumbnail', version: '2', method: 'get',
-      id: String(f.unitId || f.id), cache_key: f.cache, type: 'unit', size: size})
+      id: String(f.portrait ? f.id : f.unitId || f.id), cache_key: f.cache,
+      type: f.portrait ? 'face' : 'unit', size: size})
   }
 
   // Invitations belong in the same authenticated form as the selected media

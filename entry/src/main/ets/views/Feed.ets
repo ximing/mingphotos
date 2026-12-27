@@ -1,4 +1,4 @@
-import { sampleImage } from '../core/Sample'
+import { sampleImage, samplePortrait } from '../core/Sample'
 import { Frame, duration, Strip, strips, galleryColumns } from '../core/Library'
 import { Library } from '../core/Media'
 import { RequestCanceledError } from '../core/Wire'
@@ -62,6 +62,7 @@ export struct Thumb {
   @State item: Frame = new Frame()
   @Prop ratio: number = 1
   compact: boolean = false
+  tile: boolean = false
   @State private url: string = ''
   @State private failed: boolean = false
   private loadGen: number = 0
@@ -106,6 +107,7 @@ export struct Thumb {
     const nextLib = params['library'] as Library | undefined
     if (nextLib !== undefined) this.library = nextLib
     if (typeof params['compact'] === 'boolean') this.compact = params['compact'] as boolean
+    this.tile = params['tile'] === true
     this.failed = false
     if (this.item.sample) {
       this.url = ''
@@ -169,9 +171,17 @@ export struct Thumb {
   build() {
     Stack({ alignContent: Alignment.BottomStart }) {
       if ((this.url || this.item.sample) && !this.failed) {
-        Image(this.item.sample ? sampleImage(this.item.sample) : this.url)
+        Image(this.item.sample ? (this.item.portrait ? samplePortrait(this.item.sample) :
+          sampleImage(this.item.sample)) : this.url)
           .width('100%').height('100%').objectFit(ImageFit.Cover).autoResize(true)
           .onError(() => { this.failed = true })
+      } else if (this.item.portrait || this.tile) {
+        if (this.failed && this.item.portrait) {
+          Text(this.item.name.slice(0, 1)).fontSize(this.tile ? 13 : 24)
+            .fontColor($r('app.color.brand_text')).textAlign(TextAlign.Center).width('100%').height('100%')
+        } else {
+          Blank()
+        }
       } else {
         Column({ space: 5 }) {
           SymbolGlyph(this.item.video() ? $r('sys.symbol.play_round_rectangle') : $r('sys.symbol.picture'))
@@ -189,7 +199,8 @@ export struct Thumb {
             .fontSize(11).fontWeight(FontWeight.Medium).fontColor(Color.White)
         }.height(23).padding({ left: 7, right: 8 }).borderRadius(12).margin(7).backgroundColor('#73051216')
       }
-    }.width('100%').aspectRatio(this.ratio).backgroundColor($r('app.color.bg_thumb')).borderRadius(8).clip(true)
+    }.width('100%').height(this.tile ? '100%' : undefined).aspectRatio(this.tile ? undefined : this.ratio)
+      .backgroundColor($r('app.color.bg_thumb')).borderRadius(this.tile ? 0 : 8).clip(true)
       .accessibilityText(this.item.name)
   }
 }
