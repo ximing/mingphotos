@@ -76,6 +76,7 @@ export class TransferView {
   saved: number = 0
   skipped: number = 0
   failed: number = 0
+  skippedFailed: number = 0
   total: number = 0
   percent: number = 0
   last: number = 0
@@ -141,6 +142,10 @@ export class BackupQueue {
   private snapshot?: Set<string>
   private changes: number = 0
   private complete: boolean = true
+  private hadSkippedError: boolean = false
+  private skippedKeys: Set<string> = new Set()
+  private skippedFailed: number = 0
+  private resumeAfterSkip: boolean = false
 
   private readonly limit: number = 60
 
@@ -168,6 +173,7 @@ export class BackupQueue {
     snap.saved = s.saved
     snap.skipped = s.skipped
     snap.failed = s.failed
+    snap.skippedFailed = this.skippedFailed
     snap.percent = s.percent
     snap.last = this.cfg.last
     snap.recent = s.recent.slice()
@@ -250,6 +256,17 @@ export class BackupQueue {
     this.snapshot = undefined
     this.changes = 0
     this.complete = true
+    this.hadSkippedError = false
+    this.skippedKeys.clear()
+    this.skippedFailed = 0
+    this.resumeAfterSkip = false
+  }
+
+  private failedCount(): number {
+    if (!this.scanning && this.view.rows.length > 0) {
+      return this.view.rows.filter((r: BackupRow) => r.status === 'failed').length
+    }
+    return this.skippedFailed + (this.view.phase === 'failed' ? 1 : 0)
   }
 
   async pick(moving: boolean = false, recover: boolean = false): Promise<void> {
@@ -413,7 +430,8 @@ export class BackupQueue {
         }
         keys.add(item.key)
         uris.add(item.uri)
-        if (!this.verified.has(item.key) && (this.cfg.videos || !item.video || item.isMoving)) pending.push(item)
+        if (!this.verified.has(item.key) && !this.skippedKeys.has(item.key) &&
+          (this.cfg.videos || !item.video || item.isMoving)) pending.push(item)
       }
       if (batch.length < this.limit) break
     }
@@ -468,8 +486,35 @@ export class BackupQueue {
     } finally { this.port.release(files) }
   }
 
+  skipFailed(): void {
+    if (!this.alive || this.view.phase !== 'failed' || !this.page.length) return
+    const dropped = this.page.shift()
+    if (!dropped) return
+    this.skippedFailed++
+    if (this.scanning) {
+      this.hadSkippedError = true
+      this.skippedKeys.add(dropped.key)
+    }
+    if (this.page.length > 0 || (this.scanning && !this.complete)) {
+      this.resumeAfterSkip = true
+      this.run()
+      return
+    }
+    this.view.phase = 'done'
+    this.view.current = ''
+    this.view.status = ''
+    this.view.failed = this.failedCount()
+    this.view.message = this.scanning
+      ? '已完成其余文件，仍有失败项未备份，下次会继续核对'
+      : '已完成其余文件，仍有失败项未备份，可重新选择未完成的文件重试'
+    if (!this.persist()) this.view.message = '已完成核对，本机未能保存结果。下次备份将重新核对。'
+    this.show()
+  }
+
   async run(onlyFailedItem: boolean = false): Promise<void> {
     if (!this.alive || !['ready', 'paused', 'failed'].includes(this.view.phase)) return
+    const keepQueue = this.resumeAfterSkip
+    this.resumeAfterSkip = false
     const single = onlyFailedItem && !this.scanning && this.view.phase === 'failed'
     if (!this.scanning && !this.confirmed) {
       // A crash after DSM committed a file is safe: its pending item is
@@ -488,7 +533,7 @@ export class BackupQueue {
       this.show()
       return
     }
-    if (this.scanning && this.view.phase !== 'ready') {
+    if (this.scanning && this.view.phase !== 'ready' && !keepQueue) {
       // A queued revision may have disappeared or changed while the job was stopped.
       this.view.total -= this.page.length
       this.page = []
@@ -497,7 +542,7 @@ export class BackupQueue {
     }
     this.view.phase = 'running'
     this.view.message = ''
-    this.view.failed = 0
+    this.view.failed = this.failedCount()
     this.pausing = false
     this.blocked = false
 
@@ -513,6 +558,7 @@ export class BackupQueue {
         if (!await this.transfer(this.page[0])) return
         if (this.scanning) this.verified.add(this.page[0].key)
         this.page.shift()
+        this.view.failed = this.failedCount()
         if (!this.scanning && this.page.length && !this.persist()) {
           this.view.phase = 'paused'
           this.view.message = '进度未保存，已暂停。请检查本机存储后继续。'
@@ -528,15 +574,22 @@ export class BackupQueue {
         this.show()
       }
       if (!this.alive) return
-      if (this.scanning && this.snapshot) {
+      if (this.scanning && this.snapshot && !this.hadSkippedError) {
         this.cfg.revisions = Array.from(this.snapshot)
         this.cfg.checkpoint = this.cfg.revisions[0] ?? ''
       }
-      this.cfg.last = Date.now()
+      if (!this.hadSkippedError) this.cfg.last = Date.now()
       this.view.phase = 'done'
       this.view.current = ''
       this.view.status = ''
-      this.view.message = this.view.total ? '本次备份完成' : '没有新增内容'
+      this.view.failed = this.failedCount()
+      if (this.hadSkippedError) {
+        this.view.message = '已完成其余文件，仍有失败项未备份，下次会继续核对'
+      } else if (this.view.failed > 0) {
+        this.view.message = '已完成其余文件，仍有失败项未备份，可重新选择未完成的文件重试'
+      } else {
+        this.view.message = this.view.total ? '本次备份完成' : '没有新增内容'
+      }
       if (!this.persist()) this.view.message = '已完成核对，本机未能保存结果。下次备份将重新核对。'
     } catch (e) {
       if (!this.alive) return
@@ -546,8 +599,8 @@ export class BackupQueue {
         if (row) row.status = 'failed'
         this.persist()
       }
-      this.view.failed = 1
       this.view.phase = 'failed'
+      this.view.failed = this.failedCount()
       this.view.message = (e as Error).message || '备份未完成，稍后重试'
     }
     this.show()

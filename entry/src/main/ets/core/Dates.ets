@@ -1,6 +1,6 @@
 import type { TimeWindow } from './Discovery'
 import { inside } from './Discovery'
-import { Batch, Photos, form, frameFrom, explain, PAGE_SIZE } from './Library'
+import { Batch, Photos, form, frameFrom, explain, PAGE_SIZE, SessionExpiredError } from './Library'
 import { Wire } from './Wire'
 
 export async function byDate(api: Photos, wire: Wire, origin: string,
@@ -21,7 +21,11 @@ export async function byDate(api: Photos, wire: Wire, origin: string,
     args['version'] = '2'
     result = await wire.post(url, api.headers(), form(args))
   }
-  if (!result.success) throw new Error(explain(result.error?.code ?? 0, false))
+  if (!result.success) {
+    const code = result.error?.code ?? 0
+    if ([106, 107, 119].includes(code)) throw new SessionExpiredError(explain(code, false))
+    throw new Error(explain(code, false))
+  }
   const rows = result.data?.list
   if (!Array.isArray(rows)) throw new Error('当前相册暂不支持按日期查找')
   const page = new Batch()

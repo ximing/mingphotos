@@ -1,17 +1,24 @@
 import { abilityAccessCtrl, common, Permissions } from '@kit.AbilityKit'
 import { dataSharePredicates } from '@kit.ArkData'
-import { deviceInfo } from '@kit.BasicServicesKit'
+import { BusinessError, deviceInfo } from '@kit.BasicServicesKit'
 import { fileIo as fs, fileUri, hash, statfs } from '@kit.CoreFileKit'
 import { photoAccessHelper as ph } from '@kit.MediaLibraryKit'
 import { util } from '@kit.ArkTS'
 import { companionName, fileExtension, photoStamp } from './Asset'
 import type { AssetAlbum, AssetFile, AssetRef } from './Asset'
+import { recordDiag } from './Diag'
 
 const READ: Permissions = 'ohos.permission.READ_IMAGEVIDEO'
 const CAMERA: string = 'camera:/DCIM/Camera'
+const ALL_LIBRARY: string = 'library:/all'
 const COLUMNS: string[] = [ph.PhotoKeys.PHOTO_SUBTYPE, ph.PhotoKeys.SIZE, ph.PhotoKeys.DATE_TAKEN, ph.PhotoKeys.DATE_ADDED, ph.PhotoKeys.DATE_MODIFIED]
 const ACTIVE = new Set<string>()
 let serial: number = 0
+
+function errCode(err: BusinessError): string {
+  const code = err?.code
+  return code !== undefined && code !== null ? 'code=' + String(code) : 'err'
+}
 
 function removeTemp(path: string): void {
   try { fs.unlinkSync(path) } catch (_) {}
@@ -102,7 +109,10 @@ export class Phone {
       const token = this.ctx.applicationInfo.accessTokenId
       const status = await abilityAccessCtrl.createAtManager().checkAccessToken(token, READ)
       return !this.closed && status === abilityAccessCtrl.GrantStatus.PERMISSION_GRANTED
-    } catch (_) { return false }
+    } catch (err) {
+      recordDiag('Phone', 'authorized', errCode(err as BusinessError))
+      return false
+    }
   }
 
   // Call only in direct response to the explicit request to enable album scanning.
@@ -112,7 +122,10 @@ export class Phone {
     try {
       await abilityAccessCtrl.createAtManager().requestPermissionsFromUser(this.ctx, [READ])
       return await this.authorized()
-    } catch (_) { return false }
+    } catch (err) {
+      recordDiag('Phone', 'authorize', errCode(err as BusinessError))
+      return false
+    }
   }
 
   private async one(uri: string): Promise<ph.PhotoAsset> {
@@ -128,7 +141,9 @@ export class Phone {
           if (asset && asset.uri === uri) return asset
         }
       } finally { result.close() }
-    } catch (_) {}
+    } catch (err) {
+      recordDiag('Phone', 'one', errCode(err as BusinessError))
+    }
     throw new Error('照片已移除或临时授权已失效，请重新选择')
   }
 
@@ -156,9 +171,7 @@ export class Phone {
     return refs
   }
 
-  private async userAlbums(favorites: boolean): Promise<ph.Album[]> {
-    const type = favorites ? ph.AlbumType.SYSTEM : ph.AlbumType.USER
-    const sub = favorites ? ph.AlbumSubtype.FAVORITE : ph.AlbumSubtype.USER_GENERIC
+  private async queryAlbums(type: ph.AlbumType, sub: ph.AlbumSubtype): Promise<ph.Album[]> {
     const result = await this.gallery().getAlbums(type, sub)
     try { return result.getCount() > 0 ? await result.getAllObjects() : [] }
     finally { result.close() }
@@ -175,27 +188,62 @@ export class Phone {
   async albums(): Promise<AssetAlbum[]> {
     if (!(await this.authorized())) throw new Error('没有相册读取权限，可改用手动选择')
     const output: AssetAlbum[] = []
+    const seen = new Set<string>()
     this.cachedAlbums.clear()
-    try {
-      const camera = await this.cameraId()
-      const where = new dataSharePredicates.DataSharePredicates()
-      where.equalTo(cameraColumn(), camera)
-      const result = await this.gallery().getAssets({fetchColumns: [cameraColumn()], predicates: where})
+    if (deviceInfo.sdkApiVersion >= 22) {
       try {
-        const count = result.getCount()
-        if (count === 0 || numeric(await result.getFirstObject(), cameraColumn()) === camera) {
-          output.push({uri: CAMERA, name: '相机', count: count})
+        const camera = await this.cameraId()
+        const where = new dataSharePredicates.DataSharePredicates()
+        where.equalTo(cameraColumn(), camera)
+        const result = await this.gallery().getAssets({fetchColumns: [cameraColumn()], predicates: where})
+        try {
+          const count = result.getCount()
+          if (count === 0 || numeric(await result.getFirstObject(), cameraColumn()) === camera) {
+            output.push({uri: CAMERA, name: '相机', count: count})
+            seen.add(CAMERA)
+          }
+        } finally { result.close() }
+      } catch (err) {
+        recordDiag('Phone', 'albums.camera', errCode(err as BusinessError))
+      }
+    }
+    try {
+      const all = await this.gallery().getAssets({fetchColumns: [], predicates: new dataSharePredicates.DataSharePredicates()})
+      try {
+        output.push({uri: ALL_LIBRARY, name: '全部照片与视频', count: all.getCount()})
+        seen.add(ALL_LIBRARY)
+      } finally { all.close() }
+    } catch (err) {
+      recordDiag('Phone', 'albums.all', errCode(err as BusinessError))
+    }
+    const systemSubs: ph.AlbumSubtype[] = [ph.AlbumSubtype.IMAGE, ph.AlbumSubtype.VIDEO]
+    for (const sub of systemSubs) {
+      if (sub === undefined) continue
+      const label = sub === ph.AlbumSubtype.IMAGE ? '全部图片' : '全部视频'
+      try {
+        for (const album of await this.queryAlbums(ph.AlbumType.SYSTEM, sub)) {
+          if (!album.albumUri || seen.has(album.albumUri)) continue
+          seen.add(album.albumUri)
+          this.cachedAlbums.set(album.albumUri, album)
+          output.push({uri: album.albumUri, name: label, count: album.count})
         }
-      } finally { result.close() }
-    } catch (_) {}
+      } catch (err) {
+        recordDiag('Phone', 'albums.system', errCode(err as BusinessError))
+      }
+    }
     for (const favorite of [false, true]) {
       try {
-        for (const album of await this.userAlbums(favorite)) {
-          if (!album.albumUri) continue
+        const type = favorite ? ph.AlbumType.SYSTEM : ph.AlbumType.USER
+        const sub = favorite ? ph.AlbumSubtype.FAVORITE : ph.AlbumSubtype.USER_GENERIC
+        for (const album of await this.queryAlbums(type, sub)) {
+          if (!album.albumUri || seen.has(album.albumUri)) continue
+          seen.add(album.albumUri)
           this.cachedAlbums.set(album.albumUri, album)
           output.push({uri: album.albumUri, name: favorite ? '我的收藏' : album.albumName, count: album.count})
         }
-      } catch (_) {}
+      } catch (err) {
+        recordDiag('Phone', favorite ? 'albums.favorite' : 'albums.user', errCode(err as BusinessError))
+      }
     }
     this.check()
     return output
@@ -204,19 +252,34 @@ export class Phone {
   private async resolve(uri: string): Promise<ph.Album> {
     const cached = this.cachedAlbums.get(uri)
     if (cached) return cached
-    for (const favorite of [false, true]) {
+    try {
+      const album = (await this.queryAlbums(ph.AlbumType.USER, ph.AlbumSubtype.USER_GENERIC))
+        .find((a: ph.Album) => a.albumUri === uri)
+      if (album) {
+        this.cachedAlbums.set(uri, album)
+        return album
+      }
+    } catch (err) {
+      recordDiag('Phone', 'resolve.user', errCode(err as BusinessError))
+    }
+    const systemSubs: ph.AlbumSubtype[] = [ph.AlbumSubtype.IMAGE, ph.AlbumSubtype.VIDEO, ph.AlbumSubtype.FAVORITE]
+    for (const sub of systemSubs) {
+      if (sub === undefined) continue
       try {
-        const album = (await this.userAlbums(favorite)).find((a: ph.Album) => a.albumUri === uri)
+        const album = (await this.queryAlbums(ph.AlbumType.SYSTEM, sub))
+          .find((a: ph.Album) => a.albumUri === uri)
         if (album) {
           this.cachedAlbums.set(uri, album)
           return album
         }
-      } catch (_) {}
+      } catch (err) {
+        recordDiag('Phone', 'resolve.system', errCode(err as BusinessError))
+      }
     }
     throw new Error('选定的相册不可用，请重新选择')
   }
 
-  /** Empty URI is reserved for an explicitly selected whole library. Never broaden a failed query. */
+  /** Empty URI or ALL_LIBRARY is reserved for an explicitly selected whole library. Never broaden a failed query. */
   async scan(albumUri: string, offset: number = 0, limit: number = 60): Promise<AssetRef[]> {
     if (!(await this.authorized())) throw new Error('请先授权读取相册，或使用手动选择')
     if (!Number.isSafeInteger(offset) || offset < 0 || !Number.isInteger(limit) || limit < 1 || limit > 500) {
@@ -231,7 +294,7 @@ export class Phone {
       camera = await this.cameraId()
       columns.push(cameraColumn())
       where.equalTo(cameraColumn(), camera)
-    } else if (albumUri !== '') {
+    } else if (albumUri !== '' && albumUri !== ALL_LIBRARY) {
       chosen = await this.resolve(albumUri)
     }
     where.orderByDesc(ph.PhotoKeys.DATE_ADDED).orderByDesc(ph.PhotoKeys.DISPLAY_NAME).limit(limit, offset)
@@ -347,7 +410,8 @@ export class Phone {
         this.check()
         files.push(await staged(primary, current.name))
         if (current.isMoving) files.push(await staged(clip, videoName))
-      } catch (_) {
+      } catch (err) {
+        recordDiag('Phone', current.isMoving ? 'prepare.moving' : 'prepare.copy', errCode(err as BusinessError))
         throw new Error(current.isMoving ? '动态照片导出失败，未同时取得照片与短片，请在图库下载原片后再试' :
           '原片导出或校验失败，请检查空间、授权及原片是否已下载')
       }

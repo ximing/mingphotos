@@ -85,7 +85,9 @@ globalThis.mingMemoryKit = {
     getPublishedRunningFormInfoById: async id => ({formId:id, formName:'HistoryCard'})
   },
   saveFile: (p, bytes) => fs.writeFileSync(p, typeof bytes === 'string' ? bytes : Buffer.from(bytes)),
-  discard: p => { try { fs.unlinkSync(p) } catch {} }
+  discard: p => { try { fs.unlinkSync(p) } catch {} },
+  saveFileAsync: async (p, bytes) => fs.writeFileSync(p, typeof bytes === 'string' ? bytes : Buffer.from(bytes)),
+  discardAsync: async p => { try { fs.unlinkSync(p) } catch {} }
 }
 registerHooks({
   resolve(spec, ctx, next) {
@@ -98,7 +100,7 @@ registerHooks({
   },
   load(url, ctx, next) {
     if (url === 'mock:memory') return {format:'module', shortCircuit:true, source:
-      'export const { fileIo, FormExtensionAbility, formInfo, formBindingData, formProvider, saveFile, discard } = globalThis.mingMemoryKit; export const Library = {}, Want = {}'}
+      'export const { fileIo, FormExtensionAbility, formInfo, formBindingData, formProvider, saveFile, discard, saveFileAsync, discardAsync } = globalThis.mingMemoryKit; export const Library = {}, Want = {}'}
     if (url.endsWith('.ets')) return {format:'module', shortCircuit:true,
       source:stripTypeScriptTypes(fs.readFileSync(new URL(url), 'utf8'))}
     return next(url, ctx)

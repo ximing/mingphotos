@@ -1,8 +1,12 @@
 import { media } from '@kit.MediaKit'
 import { fileIo as fs } from '@kit.CoreFileKit'
+import { BusinessError } from '@kit.BasicServicesKit'
 import { Frame, duration } from '../core/Library'
 import { Library } from '../core/Media'
 import { VideoSource } from '../core/VideoSource'
+import { recordDiag } from '../core/Diag'
+
+let releaseBarrier: Promise<void> = Promise.resolve()
 
 @Component
 export struct Player {
@@ -16,13 +20,23 @@ export struct Player {
   @State private playhead: number = 0
   @State private length: number = 0
   @State private marks: number[] = []
+  @State private speedIndex: number = 0
+  @State private muted: boolean = false
+  @State private alternative: boolean = false
+  private readonly speedLabels: string[] = ['1.0x', '1.25x', '1.5x', '2.0x']
+  private readonly speedValues: media.PlaybackSpeed[] = [
+    media.PlaybackSpeed.SPEED_FORWARD_1_00_X,
+    media.PlaybackSpeed.SPEED_FORWARD_1_25_X,
+    media.PlaybackSpeed.SPEED_FORWARD_1_50_X,
+    media.PlaybackSpeed.SPEED_FORWARD_2_00_X
+  ]
   private control: XComponentController = new XComponentController()
   private player?: media.AVPlayer
   private src?: VideoSource
   private file?: fs.File
   private generation: number = 0
-  private alternative: boolean = false
   private sliding: boolean = false
+  private pendingSeek: number = 0
   private timer: number = -1
   @StorageProp('foreground') @Watch('pauseHidden') foreground: boolean = true
 
@@ -33,9 +47,9 @@ export struct Player {
   private mark(second: number, remove: boolean): void {
     try {
       this.marks = this.library?.mark(this.item, second, remove) ?? []
-      this.getUIContext().getPromptAction().showToast({message: remove ? '已移除标记' : '已标记 ' + duration(second), duration: 1400})
+      this.getUIContext().getPromptAction().showToast({ message: remove ? '已移除标记' : '已标记 ' + duration(second), duration: 1400 })
     } catch (e) {
-      this.getUIContext().getPromptAction().showToast({message: (e as Error).message})
+      this.getUIContext().getPromptAction().showToast({ message: (e as Error).message })
     }
   }
 
@@ -46,6 +60,39 @@ export struct Player {
       p.seek(Math.max(0, (second - 3) * 1000), media.SeekMode.SEEK_CLOSEST)
       if (p.state !== 'playing') p.play().catch(() => {})
     } catch (_) {}
+  }
+
+  private isControlReady(p: media.AVPlayer): boolean {
+    return p.state === 'prepared' || p.state === 'playing' || p.state === 'paused' || p.state === 'completed'
+  }
+
+  private applySpeed(p: media.AVPlayer): void {
+    if (!this.isControlReady(p)) return
+    try { p.setSpeed(this.speedValues[this.speedIndex]) } catch (_) {}
+  }
+
+  private applyVolume(p: media.AVPlayer): void {
+    if (!this.isControlReady(p)) return
+    try { p.setVolume(this.muted ? 0 : 1) } catch (_) {}
+  }
+
+  private cycleSpeed(): void {
+    this.speedIndex = (this.speedIndex + 1) % this.speedValues.length
+    const p = this.player
+    if (p) this.applySpeed(p)
+  }
+
+  private toggleMute(): void {
+    this.muted = !this.muted
+    const p = this.player
+    if (p) this.applyVolume(p)
+  }
+
+  private switchStream(): void {
+    const resumeMs = this.playhead
+    this.alternative = !this.alternative
+    this.pendingSeek = resumeMs > 1000 ? resumeMs : 0
+    this.start()
   }
 
   pauseHidden(): void {
@@ -59,14 +106,32 @@ export struct Player {
     clearTimeout(this.timer)
     this.src?.stop()
     this.src = undefined
+    this.library?.wire?.clearCompact()
     const player = this.player
     const file = this.file
     this.player = undefined
     this.file = undefined
+    const closeFile = (): void => {
+      if (file) {
+        try { fs.closeSync(file) } catch (_) {}
+      }
+    }
     if (player) {
-      player.release().catch(() => {}).finally(() => {
-        if (file) { try { fs.closeSync(file) } catch (_) {} }
+      try { player.off('error') } catch (_) {}
+      try { player.off('timeUpdate') } catch (_) {}
+      try { player.off('durationUpdate') } catch (_) {}
+      try { player.off('stateChange') } catch (_) {}
+      const prev = releaseBarrier
+      releaseBarrier = prev.catch(() => {}).then(async (): Promise<void> => {
+        try {
+          await player.release()
+        } catch (_) {
+        } finally {
+          closeFile()
+        }
       })
+    } else if (file) {
+      closeFile()
     }
   }
 
@@ -93,13 +158,21 @@ export struct Player {
     const failure = '播放失败，请检查视频格式、分段读取和网络'
     this.timer = setTimeout(() => this.fail(id, '视频载入超时，请检查网络'), 25000)
     try {
+      await releaseBarrier
+      if (id !== this.generation) return
       const p = await media.createAVPlayer()
       if (id !== this.generation) {
-        await p.release()
+        const prev = releaseBarrier
+        releaseBarrier = prev.catch(() => {}).then(async (): Promise<void> => {
+          try { await p.release() } catch (_) {}
+        })
         return
       }
       this.player = p
-      p.on('error', () => this.fail(id, failure))
+      p.on('error', (err: BusinessError) => {
+        recordDiag('player', 'avplayer_error', 'code=' + String(err.code) + ' ' + (err.message ?? ''))
+        this.fail(id, failure)
+      })
       p.on('timeUpdate', (ms: number) => {
         if (this.generation === id && !this.sliding) this.playhead = Math.max(0, ms)
       })
@@ -117,6 +190,13 @@ export struct Player {
             // including retries, alternate streams and moving-photo playback.
             p.videoScaleType = media.VideoScaleType.VIDEO_SCALE_TYPE_SCALED_ASPECT
             this.length = Math.max(0, p.duration)
+            if (this.speedIndex !== 0) this.applySpeed(p)
+            if (this.muted) this.applyVolume(p)
+            const targetSeek = this.pendingSeek
+            this.pendingSeek = 0
+            if (targetSeek > 0 && targetSeek < this.length) {
+              try { p.seek(targetSeek, media.SeekMode.SEEK_CLOSEST) } catch (_) {}
+            }
             clearTimeout(this.timer)
             if (this.foreground) p.play().catch(() => this.fail(id, failure))
             else this.state = 'paused'
@@ -176,51 +256,72 @@ export struct Player {
             Button('返回封面').backgroundColor('#303839').onClick(() => this.onExit())
             Button('重试').backgroundColor('#236964').onClick(() => {
               this.alternative = false
+              this.pendingSeek = 0
               this.start()
             })
           }
         }.width('100%').height('100%').padding(28).justifyContent(FlexAlign.Center)
       } else {
-        Column() {
-        if (this.item.video()) {
-          Scroll() {
-            Row({space: 9}) {
-              Button('记住这一刻').fontSize(13).height(33).fontColor('#D7FFF1').backgroundColor('#BB235B4B')
-                .onClick(() => this.mark(Math.floor(Math.min(this.playhead, Math.max(0, this.length - 1)) / 1000), false))
-              ForEach(this.marks, (s: number) => {
-                Row({space: 5}) {
-                  Button('▶ ' + duration(s)).fontSize(12).height(32).fontColor('#FBEFD4').backgroundColor(Color.Transparent)
-                    .onClick(() => this.jump(s)).accessibilityText('从标记前 3 秒开始回放 ' + duration(s))
-                  Button({type: ButtonType.Circle}) { Image($r('app.media.ic_close')).width(13) }
-                    .width(30).height(30).backgroundColor(Color.Transparent).margin({right: 2})
-                    .accessibilityText('移除标记 ' + duration(s)).onClick(() => this.mark(s, true))
-                }.backgroundColor('#B71D2B2D').borderRadius(18)
-              }, (s: number) => String(s))
-            }.padding({left: 14, right: 14})
-          }.scrollable(ScrollDirection.Horizontal).align(Alignment.Start).width('100%').height(41).scrollBar(BarState.Off)
-        }
-        Row({ space: 6 }) {
-          Button({ type: ButtonType.Circle }) {
-            Image(this.state === 'playing' ? $r('app.media.ic_pause') : $r('app.media.ic_play')).width(21)
-          }.width(42).height(42).backgroundColor(Color.Transparent)
-          .accessibilityText(this.state === 'playing' ? '暂停' : '播放').onClick(() => this.switchState())
-          Text(duration(this.playhead / 1000)).fontSize(12).fontColor('#FFFFFF')
-          Slider({ value: this.playhead, min: 0, max: Math.max(1, this.length), step: 100 })
-            .layoutWeight(1).selectedColor('#FFAB85').trackColor('#70FFFFFF')
-            .blockSize({ width: 13, height: 13 })
-            .onChange((v: number, mode: SliderChangeMode) => {
-              this.sliding = mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving
-              this.playhead = v
-              if (!this.sliding && this.length > 0) {
-                try { this.player?.seek(v, media.SeekMode.SEEK_CLOSEST) } catch (_) {}
-              }
-            })
-          Text(duration(this.length / 1000)).fontSize(12).fontColor('#FFFFFF')
-          Button({ type: ButtonType.Circle }) {
-            Image($r('app.media.ic_close')).width(17)
-          }.width(38).height(38).backgroundColor(Color.Transparent).accessibilityText('返回封面')
-          .onClick(() => this.onExit())
-        }.width('100%').height(62).padding({ left: 10, right: 10 }).backgroundColor('#B0101516')
+        Column({ space: 6 }) {
+          if (this.item.video()) {
+            Scroll() {
+              Row({ space: 9 }) {
+                Button('记住这一刻').fontSize(13).height(33).fontColor('#D7FFF1').backgroundColor('#BB235B4B')
+                  .onClick(() => this.mark(Math.floor(Math.min(this.playhead, Math.max(0, this.length - 1)) / 1000), false))
+                ForEach(this.marks, (s: number) => {
+                  Row({ space: 5 }) {
+                    Button('▶ ' + duration(s)).fontSize(12).height(32).fontColor('#FBEFD4').backgroundColor(Color.Transparent)
+                      .onClick(() => this.jump(s)).accessibilityText('从标记前 3 秒开始回放 ' + duration(s))
+                    Button({ type: ButtonType.Circle }) { Image($r('app.media.ic_close')).width(13) }
+                      .width(30).height(30).backgroundColor(Color.Transparent).margin({ right: 2 })
+                      .accessibilityText('移除标记 ' + duration(s)).onClick(() => this.mark(s, true))
+                  }.backgroundColor('#B71D2B2D').borderRadius(18)
+                }, (s: number) => String(s))
+              }.padding({ left: 14, right: 14 })
+            }.scrollable(ScrollDirection.Horizontal).align(Alignment.Start).width('100%').height(41).scrollBar(BarState.Off)
+          }
+          Row({ space: 8 }) {
+            Blank()
+            Button(this.speedLabels[this.speedIndex])
+              .fontSize(12).height(30).fontColor('#FBEFD4').backgroundColor('#B71D2B2D')
+              .padding({ left: 10, right: 10 })
+              .accessibilityText('切换播放倍速，当前 ' + this.speedLabels[this.speedIndex])
+              .onClick(() => this.cycleSpeed())
+            Button(this.muted ? '已静音' : '声音')
+              .fontSize(12).height(30).fontColor(this.muted ? '#FFAB85' : '#FBEFD4').backgroundColor('#B71D2B2D')
+              .padding({ left: 10, right: 10 })
+              .accessibilityText(this.muted ? '取消静音' : '静音')
+              .onClick(() => this.toggleMute())
+            if (this.item.video() && !this.item.sample && !this.embedded) {
+              Button(this.alternative ? '流畅流' : '原画')
+                .fontSize(12).height(30).fontColor('#D7FFF1').backgroundColor('#B71D2B2D')
+                .padding({ left: 10, right: 10 })
+                .accessibilityText('切换视频清晰度，当前 ' + (this.alternative ? '流畅流' : '原画'))
+                .onClick(() => this.switchStream())
+            }
+          }.width('100%').padding({ left: 14, right: 14 })
+          Row({ space: 6 }) {
+            Button({ type: ButtonType.Circle }) {
+              Image(this.state === 'playing' ? $r('app.media.ic_pause') : $r('app.media.ic_play')).width(21)
+            }.width(42).height(42).backgroundColor(Color.Transparent)
+            .accessibilityText(this.state === 'playing' ? '暂停' : '播放').onClick(() => this.switchState())
+            Text(duration(this.playhead / 1000)).fontSize(12).fontColor('#FFFFFF')
+            Slider({ value: this.playhead, min: 0, max: Math.max(1, this.length), step: 100 })
+              .layoutWeight(1).selectedColor('#FFAB85').trackColor('#70FFFFFF')
+              .blockSize({ width: 13, height: 13 })
+              .onChange((v: number, mode: SliderChangeMode) => {
+                this.sliding = mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving
+                this.playhead = v
+                if (!this.sliding && this.length > 0) {
+                  try { this.player?.seek(v, media.SeekMode.SEEK_CLOSEST) } catch (_) {}
+                }
+              })
+            Text(duration(this.length / 1000)).fontSize(12).fontColor('#FFFFFF')
+            Button({ type: ButtonType.Circle }) {
+              Image($r('app.media.ic_close')).width(17)
+            }.width(38).height(38).backgroundColor(Color.Transparent).accessibilityText('返回封面')
+            .onClick(() => this.onExit())
+          }.width('100%').height(62).padding({ left: 10, right: 10 }).backgroundColor('#B0101516')
         }.width('100%')
       }
     }.width('100%').height('100%')

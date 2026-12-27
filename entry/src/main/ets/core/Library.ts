@@ -239,6 +239,16 @@ export function explain(code: number, login: boolean): string {
   return '群晖未完成请求（' + code + '）'
 }
 
+export class SessionExpiredError extends Error {
+  constructor(message: string = '会话已失效，请重新登录') {
+    super(message)
+  }
+}
+
+export function isSessionExpired(err: unknown): boolean {
+  return err instanceof SessionExpiredError || (err instanceof Error && err.message.includes('会话已失效'))
+}
+
 export const PAGE_SIZE = 72
 export class Photos {
   private sid: string = ''
@@ -309,7 +319,11 @@ export class Photos {
       if (videos) legacy['type'] = '"video"'
       result = await this.wire.post(this.url, this.headers(), form(legacy))
     }
-    if (!result.success) throw new Error(explain(result.error?.code ?? 0, false))
+    if (!result.success) {
+      const code = result.error?.code ?? 0
+      if ([106, 107, 119].includes(code)) throw new SessionExpiredError(explain(code, false))
+      throw new Error(explain(code, false))
+    }
     const rows = result.data?.list
     if (!Array.isArray(rows)) throw new Error('无法识别群晖返回的照片列表')
     const page = new Batch()

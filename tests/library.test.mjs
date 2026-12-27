@@ -220,7 +220,11 @@ const io = {
   unlinkSync: fs.unlinkSync, renameSync: fs.renameSync, readTextSync:p=>fs.readFileSync(p,'utf8'),
   OpenMode:{READ_ONLY:0,CREATE:fs.constants.O_CREAT,WRITE_ONLY:fs.constants.O_WRONLY,TRUNC:fs.constants.O_TRUNC},
   openSync:(p,flags)=>({fd:fs.openSync(p,flags)}),closeSync:file=>fs.closeSync(file.fd),
-  writeSync:(fd,b)=>fs.writeSync(fd,typeof b==='string'?b:Buffer.from(b))
+  writeSync:(fd,b)=>fs.writeSync(fd,typeof b==='string'?b:Buffer.from(b)),
+  open:async (p,flags)=>({fd:fs.openSync(p,flags)}),close:async file=>fs.closeSync(file.fd),
+  write:async (fd,b)=>fs.writeSync(fd,typeof b==='string'?b:Buffer.from(b)),
+  rename:async (a,b)=>fs.renameSync(a,b),unlink:async p=>fs.unlinkSync(p),
+  listFile:async p=>fs.readdirSync(p),access:async p=>fs.existsSync(p)
 }
 globalThis.mingStubs={rcp, fileIo:io,fileUri:{getUriFromPath:p=>pathToFileURL(p).href},
   formBindingData:{createFormBindingData:obj=>obj}, formProvider:{updateForm:async(id,data)=>updates.set(id,data)},

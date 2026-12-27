@@ -63,45 +63,46 @@ export struct BackupPane {
   @Builder
   primary(label: string, action: () => void) {
     Button(label).width('100%').height(46).fontSize(15).fontWeight(FontWeight.Medium)
-      .backgroundColor('#155D52').fontColor('#FFFFFF').onClick(action)
+      .backgroundColor($r('app.color.brand_accent')).fontColor($r('app.color.brand_on_accent')).onClick(action)
   }
 
   @Builder
   secondary(label: string, action: () => void) {
     Button(label).width('100%').height(43).fontSize(14)
-      .backgroundColor('#E9F1EC').fontColor('#245F53').onClick(action)
+      .backgroundColor($r('app.color.bg_chip')).fontColor($r('app.color.brand_text')).onClick(action)
   }
 
   @Builder
   hint(label: string) {
-    Text(label).fontColor('#617670').fontSize(13).lineHeight(20).width('100%')
+    Text(label).fontColor($r('app.color.text_muted')).fontSize(13).lineHeight(20).width('100%')
   }
 
   @Builder
   stat(label: string, position: number) {
     Column({space: 4}) {
       Text(String(position === 0 ? this.state.saved : position === 1 ? this.state.skipped :
-        position === 2 ? this.state.failed : this.state.total)).fontSize(22).fontColor('#173C36').fontWeight(FontWeight.Bold)
-      Text(label).fontSize(12).fontColor('#627870')
+        position === 2 ? this.state.failed : this.state.total)).fontSize(22).fontColor($r('app.color.text_primary')).fontWeight(FontWeight.Bold)
+      Text(label).fontSize(12).fontColor($r('app.color.text_muted'))
     }.layoutWeight(1)
   }
 
   @Builder
   albums() {
     this.hint('开启后会先备份该相册的已有照片，之后回到映日时检查新增内容。照片附带的动态片段始终包含在内。')
+    this.hint('若系统低于 HarmonyOS 6.0.2，请选“全部照片与视频”或用户相册，或用手动选择。')
     ForEach(this.state.albums, (album: AssetAlbum, i: number) => {
       Row({space: 10}) {
-        Image($r('app.media.ic_picture')).width(21).height(21).fillColor('#275F55')
-        Text(album.name).fontColor('#193F37').layoutWeight(1).fontSize(15).maxLines(2)
-        Text(album.count + ' 项').fontSize(12).fontColor('#688078')
+        Image($r('app.media.ic_picture')).width(21).height(21).fillColor($r('app.color.brand_text'))
+        Text(album.name).fontColor($r('app.color.text_primary')).layoutWeight(1).fontSize(15).maxLines(2)
+        Text(album.count + ' 项').fontSize(12).fontColor($r('app.color.text_muted'))
         Radio({value: String(i), group: 'mobile-album'}).checked(this.choice === i)
           .onChange((selected: boolean) => { if (selected) this.choice = i })
       }.width('100%').padding(10).borderRadius(13)
-        .backgroundColor(this.choice === i ? '#DFEDE5' : '#F3F6F3').onClick(() => { this.choice = i })
+        .backgroundColor(this.choice === i ? $r('app.color.bg_chip_active') : $r('app.color.bg_surface_soft')).onClick(() => { this.choice = i })
     }, (a: AssetAlbum) => a.uri)
     Row() {
-      Text('包含普通视频').fontSize(15).fontColor('#284C45').layoutWeight(1)
-      Toggle({type: ToggleType.Switch, isOn: this.videos}).selectedColor('#22685B')
+      Text('包含普通视频').fontSize(15).fontColor($r('app.color.text_secondary')).layoutWeight(1)
+      Toggle({type: ToggleType.Switch, isOn: this.videos}).selectedColor($r('app.color.brand_accent'))
         .onChange((v: boolean) => { this.videos = v })
     }.width('100%')
     if (this.choice >= 0 && this.choice < this.state.albums.length) {
@@ -115,34 +116,34 @@ export struct BackupPane {
     Column({space: 10}) {
       Row() {
         Text(this.state.prior ? '上次手选' : this.state.phase === 'ready' ? '所选文件' : '手选明细')
-          .fontSize(15).fontWeight(FontWeight.Medium).fontColor('#173D35').layoutWeight(1)
+          .fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary')).layoutWeight(1)
         Button(this.expanded ? '收起' : '查看 ' + this.state.rows.length + ' 项')
-          .height(34).fontSize(13).fontColor('#155D52').backgroundColor('#E6F2EB')
+          .height(34).fontSize(13).fontColor($r('app.color.brand_text')).backgroundColor($r('app.color.bg_chip'))
           .onClick(() => { this.page = 0; this.expanded = !this.expanded })
       }.width('100%')
       if (this.expanded) {
         ForEach(this.pageRows(), (row: BackupRow) => {
-          Divider().color('#DBE7DF')
+          Divider().color($r('app.color.divider'))
           Row({space: 8}) {
             Column({space: 4}) {
-              Text(row.name).fontSize(14).fontColor('#213F38').width('100%')
+              Text(row.name).fontSize(14).fontColor($r('app.color.text_primary')).width('100%')
               Text((row.moving ? '动态照片  ·  ' : '') + sizeLabel(row.bytes))
-                .fontSize(12).fontColor('#637972').width('100%')
+                .fontSize(12).fontColor($r('app.color.text_muted')).width('100%')
             }.layoutWeight(1)
-            Text(this.rowLabel(row)).fontSize(13).fontColor(row.status === 'failed' ? '#A4452B' : '#1D6757')
+            Text(this.rowLabel(row)).fontSize(13).fontColor(row.status === 'failed' ? $r('app.color.error_text') : $r('app.color.brand_text'))
           }.width('100%')
           if (row.targets.length > 0) {
-            Text(row.targets.join('\n')).fontSize(12).fontColor('#57746A').width('100%')
+            Text(row.targets.join('\n')).fontSize(12).fontColor($r('app.color.text_muted')).width('100%')
           }
         }, (r: BackupRow) => r.key + r.status + r.targets.length + this.state.phase)
         if (this.state.rows.length > 5) {
           Row({space: 6}) {
             Button('上一页').layoutWeight(1).height(34).fontSize(13).enabled(this.page > 0)
-              .backgroundColor('#E4EDE7').fontColor('#245F53').onClick(() => { this.page-- })
+              .backgroundColor($r('app.color.bg_chip')).fontColor($r('app.color.brand_text')).onClick(() => { this.page-- })
             Text((this.page + 1) + ' / ' + Math.ceil(this.state.rows.length / 5))
-              .fontSize(12).fontColor('#516A60')
+              .fontSize(12).fontColor($r('app.color.text_muted'))
             Button('下一页').layoutWeight(1).height(34).fontSize(13).enabled((this.page + 1) * 5 < this.state.rows.length)
-              .backgroundColor('#E4EDE7').fontColor('#245F53').onClick(() => { this.page++ })
+              .backgroundColor($r('app.color.bg_chip')).fontColor($r('app.color.brand_text')).onClick(() => { this.page++ })
           }.width('100%')
         }
       }
@@ -150,7 +151,7 @@ export struct BackupPane {
         this.hint('上次还有 ' + this.state.remaining + ' 项未确认完成。请重新选择清单中待核对和需重试的原件。')
         this.secondary('重选未完成的文件', () => this.pick(false, true))
       }
-    }.width('100%').padding(12).backgroundColor('#F3F7F4').borderRadius(16)
+    }.width('100%').padding(12).backgroundColor($r('app.color.bg_surface_soft')).borderRadius(16)
   }
 
   @Builder
@@ -158,23 +159,23 @@ export struct BackupPane {
     Column({space: 14}) {
       Row({space: 10}) {
         Image($r('app.media.ic_upload')).width(25).height(25)
-        Text(this.title()).fontSize(20).fontColor('#173D35').fontWeight(FontWeight.Bold).layoutWeight(1)
+        Text(this.title()).fontSize(20).fontColor($r('app.color.text_primary')).fontWeight(FontWeight.Bold).layoutWeight(1)
       }.width('100%')
       if (this.demo) {
-        Text('演示时不读取图库，也不上传文件').fontSize(13).lineHeight(20).fontColor('#855B28')
-          .padding(10).width('100%').backgroundColor('#FCF2DE').borderRadius(11)
+        Text('演示时不读取图库，也不上传文件').fontSize(13).lineHeight(20).fontColor($r('app.color.warn_text'))
+          .padding(10).width('100%').backgroundColor($r('app.color.warn_bg')).borderRadius(11)
       } else {
         Column({space: 4}) {
           Text(this.targetUser + '  ·  个人空间').fontSize(15).fontWeight(FontWeight.Medium)
-            .fontColor('#1C4C41').width('100%')
+            .fontColor($r('app.color.text_primary')).width('100%')
           this.hint(this.targetHost)
           this.hint('/home/Photos/MobileBackup/映日/年/月')
-        }.width('100%').padding(12).borderRadius(14).backgroundColor('#F1F6F2')
+        }.width('100%').padding(12).borderRadius(14).backgroundColor($r('app.color.bg_surface_soft'))
       }
       if (this.state.phase === 'albums') {
         this.albums()
       } else if (this.state.phase === 'picking') {
-        LoadingProgress().width(36).height(36).color('#28665C')
+        LoadingProgress().width(36).height(36).color($r('app.color.brand_accent'))
       } else {
         if (this.state.total && this.state.phase !== 'ready') {
           Row() {
@@ -182,7 +183,7 @@ export struct BackupPane {
             this.stat('已存在', 1)
             this.stat('需重试', 2)
             this.stat('已发现', 3)
-          }.width('100%').padding({top: 14, bottom: 14}).borderRadius(14).backgroundColor('#EFF5EF')
+          }.width('100%').padding({top: 14, bottom: 14}).borderRadius(14).backgroundColor($r('app.color.bg_surface_muted'))
         }
         if (this.state.phase === 'ready' && !this.demo) {
           this.hint(this.state.selectedBytes > 0 ?
@@ -191,18 +192,18 @@ export struct BackupPane {
         }
         if (this.state.current) {
           Text(this.state.current).fontSize(15).maxLines(2).textOverflow({overflow: TextOverflow.Ellipsis})
-            .fontColor('#2F4C46').width('100%')
+            .fontColor($r('app.color.text_secondary')).width('100%')
         }
         if (this.state.status) {
-          Text(this.state.status).fontColor('#617670').fontSize(13).lineHeight(20).width('100%')
+          Text(this.state.status).fontColor($r('app.color.text_muted')).fontSize(13).lineHeight(20).width('100%')
         }
         if (this.state.phase === 'running') {
           Progress({value: this.state.percent, total: 100, type: ProgressType.Linear}).width('100%')
-            .color('#338B73').backgroundColor('#DAE6E1')
+            .color($r('app.color.brand_accent')).backgroundColor($r('app.color.divider'))
         }
         if (this.state.message) {
           Text(this.state.message).fontSize(14).lineHeight(21)
-            .fontColor(this.state.failed ? '#AA4933' : '#286459').width('100%')
+            .fontColor(this.state.failed ? $r('app.color.error_text') : $r('app.color.brand_text')).width('100%')
         }
         if (this.state.rows.length > 0 && this.state.phase !== 'running') { this.receipt() }
         if (this.state.phase === 'ready' && !this.demo) {
@@ -219,39 +220,42 @@ export struct BackupPane {
           if (this.state.phase === 'failed' && this.state.manual && this.state.remaining > 1) {
             this.secondary('仅重试这一项', () => this.queue?.run(true))
           }
+          if (this.state.phase === 'failed' && (this.state.remaining > 1 || !this.state.manual)) {
+            this.secondary('跳过此项，继续其余文件', () => this.queue?.skipFailed())
+          }
           this.secondary(!this.state.manual && this.state.automatic && this.state.phase !== 'ready' ? '取消任务并关闭自动备份' : '取消任务',
             () => this.queue?.cancel())
         }
         if (this.state.recent.length && (!this.state.rows.length || this.state.phase === 'running')) {
-          Divider().color('#ECF0EC')
+          Divider().color($r('app.color.divider'))
           ForEach(this.state.recent, (row: string) => {
-            Text(row).width('100%').fontSize(13).fontColor('#49635B').maxLines(1).textOverflow({overflow: TextOverflow.Ellipsis})
+            Text(row).width('100%').fontSize(13).fontColor($r('app.color.text_secondary')).maxLines(1).textOverflow({overflow: TextOverflow.Ellipsis})
           })
         }
       }
-    }.padding(19).borderRadius(22).backgroundColor('#FFFFFF').width('100%').alignItems(HorizontalAlign.Start)
+    }.padding(19).borderRadius(22).backgroundColor($r('app.color.bg_surface')).width('100%').alignItems(HorizontalAlign.Start)
   }
 
   @Builder
   settings() {
     Column({space: 13}) {
       Row() {
-        Text('仅 Wi-Fi').fontColor('#1C423A').fontSize(16).fontWeight(FontWeight.Medium).layoutWeight(1)
-        Toggle({type: ToggleType.Switch, isOn: this.state.wifi}).selectedColor('#206858')
+        Text('仅 Wi-Fi').fontColor($r('app.color.text_primary')).fontSize(16).fontWeight(FontWeight.Medium).layoutWeight(1)
+        Toggle({type: ToggleType.Switch, isOn: this.state.wifi}).selectedColor($r('app.color.brand_accent'))
           .enabled(this.free() || this.state.phase === 'paused').onChange((v: boolean) => this.queue?.setWifi(v))
       }.width('100%')
       if (this.state.wifi) { this.hint('开始每个文件前先检查 Wi-Fi。') }
       else { this.hint('允许使用移动数据，视频可能消耗较多流量。') }
-      Divider().color('#E5EBE6')
+      Divider().color($r('app.color.divider'))
       if (!this.albumsEnabled) {
-        Text('系统选择器').fontSize(17).fontColor('#163D36').fontWeight(FontWeight.Bold)
+        Text('系统选择器').fontSize(17).fontColor($r('app.color.text_primary')).fontWeight(FontWeight.Bold)
         this.hint('每次最多选 50 项。只读取你选中的内容，动态照片和配套短片会一起备份。')
         this.hint('此版本不自动读取整个相册。如要备份新照片，请再次选择后确认。')
       } else {
-      Text('前台自动备份').fontSize(17).fontColor('#163D36').fontWeight(FontWeight.Bold)
+      Text('前台自动备份').fontSize(17).fontColor($r('app.color.text_primary')).fontWeight(FontWeight.Bold)
       if (this.state.automatic) {
         Text(this.state.albumName + (this.state.videos ? '  ·  照片和视频' : '  ·  照片和动态片段'))
-          .fontColor('#617670').fontSize(13).width('100%')
+          .fontColor($r('app.color.text_muted')).fontSize(13).width('100%')
         if (this.free()) {
           this.primary('检查新增内容', () => this.queue?.startAlbum())
           this.secondary('重新核对整个相册', () => this.queue?.startAlbum(true))
@@ -268,13 +272,13 @@ export struct BackupPane {
         }
       }
       }
-      if (this.state.last > 0) { Text('上次完成    ' + this.checkedAt()).fontColor('#617670').fontSize(13).width('100%') }
-      Divider().color('#E5EBE6')
+      if (this.state.last > 0) { Text('上次完成    ' + this.checkedAt()).fontColor($r('app.color.text_muted')).fontSize(13).width('100%') }
+      Divider().color($r('app.color.divider'))
       this.hint('只新增，不删除或覆盖。核对目标目录里的同名文件。相册其他目录已有的原片仍可能重复。')
       if (!this.demo) {
         this.hint('需要 File Station 写入权限。备份时请保持应用在前台，等群晖完成索引后再查看。')
       }
-    }.padding(19).borderRadius(22).backgroundColor('#FFFFFF').width('100%').alignItems(HorizontalAlign.Start)
+    }.padding(19).borderRadius(22).backgroundColor($r('app.color.bg_surface')).width('100%').alignItems(HorizontalAlign.Start)
   }
 
   build() {

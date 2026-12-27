@@ -1,6 +1,7 @@
 import { Want } from '@kit.AbilityKit'
+import { fileIo as fs } from '@kit.CoreFileKit'
 import { FormExtensionAbility, formBindingData, formInfo, formProvider } from '@kit.FormKit'
-import { Picks } from './Picks'
+import { CardBinding, Picks } from './Picks'
 
 interface CardAction {
   action?: string
@@ -13,6 +14,14 @@ interface CardMessage extends CardAction {
 
 export default class MomentForm extends FormExtensionAbility {
   private previews: Map<string, boolean> = new Map()
+  private addFds: Map<string, fs.File> = new Map()
+
+  private closeAddFd(id: string): void {
+    const opened = this.addFds.get(id)
+    if (!opened) return
+    this.addFds.delete(id)
+    try { fs.closeSync(opened) } catch (_) {}
+  }
 
   onAddForm(want: Want): formBindingData.FormBindingData {
     const book = new Picks(this.context.filesDir)
@@ -24,10 +33,14 @@ export default class MomentForm extends FormExtensionAbility {
       this.previews.delete(id)
       book.track(id, false, history)
     }
-    return book.binding(id, history)
+    this.closeAddFd(id)
+    const built: CardBinding = book.openBinding(id, history)
+    if (built.file) this.addFds.set(id, built.file)
+    return built.data
   }
 
   onCastToNormalForm(id: string): void {
+    this.closeAddFd(id)
     const preview = this.previews.get(id)
     this.previews.delete(id)
     if (preview !== undefined) {
@@ -41,6 +54,7 @@ export default class MomentForm extends FormExtensionAbility {
   }
 
   onUpdateForm(id: string): void {
+    this.closeAddFd(id)
     if (!/^\d+$/.test(id)) return
     const root = this.context.filesDir
     const book = new Picks(root)
@@ -59,6 +73,7 @@ export default class MomentForm extends FormExtensionAbility {
   }
 
   onFormEvent(id: string, message: string): void {
+    this.closeAddFd(id)
     try {
       // MatePad API 24 wraps the button payload in a message event. Older
       // senders can supply the action parameters directly.
@@ -71,7 +86,14 @@ export default class MomentForm extends FormExtensionAbility {
   }
 
   onRemoveForm(id: string): void {
+    this.closeAddFd(id)
     this.previews.delete(id)
     new Picks(this.context.filesDir).track(id, true)
+  }
+
+  onStop(): void {
+    for (const id of Array.from(this.addFds.keys())) {
+      this.closeAddFd(id)
+    }
   }
 }

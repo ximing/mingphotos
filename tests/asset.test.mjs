@@ -39,16 +39,17 @@ const ph = {
   PhotoKeys: keys, PhotoType: {IMAGE:1, VIDEO:2}, PhotoSubtype: {MOVING_PHOTO:3},
   PhotoSelectOptions: class {},
   PhotoViewMIMETypes: {IMAGE_VIDEO_TYPE:'*/*', MOVING_PHOTO_IMAGE_TYPE:'image/movingPhoto'},
-  AlbumType: {USER:'USER', SYSTEM:'SYSTEM'}, AlbumSubtype: {FAVORITE:1025, USER_GENERIC:1},
+  AlbumType: {USER:'USER', SYSTEM:'SYSTEM'}, AlbumSubtype: {VIDEO:1024, FAVORITE:1025, IMAGE:1026, USER_GENERIC:1},
   PhotoViewPicker: class {
     async select(options) { state.options = options; return state.picked }
   },
   DeliveryMode: {HIGH_QUALITY_MODE:1}, CompatibleMode: {ORIGINAL_FORMAT_MODE:0},
   getPhotoAccessHelper: () => ({
     getAssets: async opts => query(state.assets, opts),
-    getAlbums: async which => {
+    getAlbums: async (which, sub) => {
       state.albumQueries++
-      return result(which === 'USER' ? state.albums : [])
+      if (which === 'USER') return result(state.albums)
+      return result((state.systemAlbums && state.systemAlbums[sub]) || [])
     },
     getAlbumIdByLpath: async p => { assert.equal(p,'/DCIM/Camera'); return 17 },
     release: async () => {}
@@ -217,10 +218,10 @@ test('authorization is explicit, revocation prevents scans and missing albums ne
   state.willGrant=true
   assert.equal(await phone.authorize(),true)
   const albums=await phone.albums()
-  assert.deepEqual(albums.map(a=>a.name),['相机','旅行'])
+  assert.deepEqual(albums.map(a=>a.name),['相机','全部照片与视频','旅行'])
   const n=state.albumQueries
-  const personal=await phone.scan(albums[1].uri)
-  await phone.scan(albums[1].uri,1)
+  const personal=await phone.scan(albums[2].uri)
+  await phone.scan(albums[2].uri,1)
   assert.equal(state.albumQueries,n)
   assert.deepEqual(personal.map(r=>r.name),['other.jpg'])
   const before=state.queries.length
@@ -256,7 +257,15 @@ test('API 20 user albums and native motion subtypes work without API 22 badges',
   const {phone,assets}=setup(t)
   deviceInfo.sdkApiVersion=20
   state.granted=true
-  assert.equal((await phone.albums())[0].name,'旅行')
+  state.systemAlbums={
+    1026:[{albumUri:'sys:img',albumName:'Images',count:2,getAssets:async o=>query(assets.filter(a=>a.photoType===1),o)}],
+    1024:[{albumUri:'sys:vid',albumName:'Videos',count:1,getAssets:async o=>query(assets.filter(a=>a.photoType===2),o)}]
+  }
+  const albums=await phone.albums()
+  assert.deepEqual(albums.map(a=>a.name),['全部照片与视频','全部图片','全部视频','旅行'])
+  assert.equal((await phone.scan(albums[0].uri)).length,3)
+  assert.equal((await phone.scan(albums[1].uri)).length,2)
+  assert.equal((await phone.scan(albums[2].uri)).length,1)
   const selected=await phone.pick()
   assert.equal(state.options.isMovingPhotoBadgeShown,undefined)
   assert.equal(selected[0].isMoving,true)

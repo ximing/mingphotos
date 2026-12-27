@@ -37,13 +37,13 @@ struct Card {
       } else {
         Column({space: 8}) {
           Image($r('app.media.logo')).width(42).height(42).borderRadius(11)
-          Text(this.title).fontSize(15).fontWeight(FontWeight.Bold).fontColor('#153F40')
-          Text(this.hint).fontSize(12).fontColor('#526B66').textAlign(TextAlign.Center)
+          Text(this.title).fontSize(15).fontWeight(FontWeight.Bold).fontColor($r('app.color.card_empty_title'))
+          Text(this.hint).fontSize(12).fontColor($r('app.color.card_empty_hint')).textAlign(TextAlign.Center)
         }.width('100%').height('100%').padding(10).justifyContent(FlexAlign.Center)
           .onClick(() => {
             postCardAction(this, {action: 'router', abilityName: 'EntryAbility', params: {pick: 'memories'}})
           })
       }
-    }.width('100%').height('100%').backgroundColor('#F6F5EE')
+    }.width('100%').height('100%').backgroundColor($r('app.color.card_empty_bg'))
   }
 }

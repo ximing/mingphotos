@@ -1,56 +1,254 @@
 import { sampleImage } from '../core/Sample'
 import { Frame, clock, day, companion, Selection } from '../core/Library'
 import { Library } from '../core/Media'
+import { RequestCanceledError } from '../core/Wire'
 import { Hinge, sizeLabel } from '../core/Discovery'
 import { viewerSlots } from '../core/Layout'
 import { Feed, Thumb } from './Feed'
 import { Player } from './Player'
+
+class StillDecodeModifier implements AttributeModifier<ImageAttribute> {
+  private full: boolean
+  private size: ImageSourceSize
+
+  constructor(full: boolean, size: ImageSourceSize) {
+    this.full = full
+    this.size = size
+  }
+
+  applyNormalAttribute(instance: ImageAttribute): void {
+    if (this.full) {
+      instance.sourceSize(this.size)
+    }
+  }
+}
 
 @Component
 struct Still {
   library?: Library
   item: Frame = new Frame()
   @Prop @Watch('refresh') full: boolean = false
+  @Prop @Watch('onActiveChange') active: boolean = false
+  @Prop screenWidth: number = 360
+  @Prop screenHeight: number = 720
   @State private url: string = ''
   @State private error: string = ''
   @State private waiting: boolean = false
   @State private zoom: number = 1
+  @State private offsetX: number = 0
+  @State private offsetY: number = 0
   private base: number = 1
   private step: number = 0
+  private startOffsetX: number = 0
+  private startOffsetY: number = 0
+  private viewW: number = 0
+  private viewH: number = 0
+  private imgW: number = 0
+  private imgH: number = 0
+  private fitW: number = 0
+  private fitH: number = 0
+  private cancelTask?: () => void
 
   aboutToAppear(): void { this.refresh() }
 
+  aboutToDisappear(): void {
+    ++this.step
+    this.abortPending()
+  }
+
+  private abortPending(): void {
+    if (this.cancelTask) {
+      const cancel = this.cancelTask
+      this.cancelTask = undefined
+      cancel()
+    }
+  }
+
+  onActiveChange(): void {
+    if (!this.active) {
+      this.zoom = 1
+      this.base = 1
+      this.offsetX = 0
+      this.offsetY = 0
+    }
+  }
+
+  private recomputeFit(): void {
+    const vw = this.viewW > 0 ? this.viewW : this.screenWidth
+    const vh = this.viewH > 0 ? this.viewH : this.screenHeight
+    const nw = this.imgW > 0 ? this.imgW : this.item.width
+    const nh = this.imgH > 0 ? this.imgH : this.item.height
+    if (nw > 0 && nh > 0 && vw > 0 && vh > 0) {
+      const scale = Math.min(vw / nw, vh / nh)
+      this.fitW = nw * scale
+      this.fitH = nh * scale
+    } else {
+      this.fitW = vw
+      this.fitH = vh
+    }
+  }
+
+  private maxOffsetX(): number {
+    const vw = this.viewW > 0 ? this.viewW : this.screenWidth
+    const fw = this.fitW > 0 ? this.fitW : vw
+    return Math.max(0, (fw * this.zoom - vw) / 2)
+  }
+
+  private maxOffsetY(): number {
+    const vh = this.viewH > 0 ? this.viewH : this.screenHeight
+    const fh = this.fitH > 0 ? this.fitH : vh
+    return Math.max(0, (fh * this.zoom - vh) / 2)
+  }
+
+  private clampOffset(): void {
+    if (this.zoom <= 1) {
+      this.offsetX = 0
+      this.offsetY = 0
+      return
+    }
+    const mx = this.maxOffsetX()
+    const my = this.maxOffsetY()
+    this.offsetX = Math.max(-mx, Math.min(mx, this.offsetX))
+    this.offsetY = Math.max(-my, Math.min(my, this.offsetY))
+  }
+
+  private decodeSize(): ImageSourceSize {
+    const maxSide = Math.max(360, Math.round(Math.max(this.screenWidth, this.screenHeight) * 2))
+    const iw = this.item.width
+    const ih = this.item.height
+    if (iw > 0 && ih > 0) {
+      if (iw >= ih) {
+        return { width: maxSide, height: Math.max(1, Math.round(maxSide * ih / iw)) }
+      }
+      return { width: Math.max(1, Math.round(maxSide * iw / ih)), height: maxSide }
+    }
+    return { width: maxSide, height: maxSide }
+  }
+
   async refresh(): Promise<void> {
     if (!this.library || this.item.sample) return
+    this.abortPending()
     const step = ++this.step
+    const size = this.full ? 'full' : 'xl'
+    const cached = this.library.peekPicture(this.item, size)
+    if (cached) {
+      this.url = cached
+      this.error = ''
+      this.waiting = false
+      return
+    }
     this.waiting = true
     this.error = ''
     try {
-      const url = await this.library.picture(this.item, this.full ? 'full' : 'xl')
-      if (this.step === step) this.url = url
+      const task = this.library.acquirePicture(this.item, size)
+      this.cancelTask = task.cancel
+      const url = await task.promise
+      if (this.step === step) {
+        this.cancelTask = undefined
+        this.url = url
+      }
     } catch (err) {
-      if (this.step !== step) return
+      if (this.step !== step || err instanceof RequestCanceledError) return
+      this.cancelTask = undefined
       if (this.full) {
         this.error = (err as Error).message
       } else {
         try {
-          const url = await this.library.picture(this.item, 'm')
-          if (this.step === step) this.url = url
-        } catch (_) { this.error = '预览不可用，请尝试原图' }
+          const fallback = this.library.acquirePicture(this.item, 'm')
+          this.cancelTask = fallback.cancel
+          const url = await fallback.promise
+          if (this.step === step) {
+            this.cancelTask = undefined
+            this.url = url
+          }
+        } catch (fallbackErr) {
+          if (this.step !== step || fallbackErr instanceof RequestCanceledError) return
+          this.cancelTask = undefined
+          this.error = '预览不可用，请尝试原图'
+        }
       }
-    } finally { if (this.step === step) this.waiting = false }
+    } finally {
+      if (this.step === step) this.waiting = false
+    }
   }
 
   build() {
     Stack() {
       if (this.url || this.item.sample) {
-        Image(this.item.sample ? sampleImage(this.item.sample) : this.url).objectFit(ImageFit.Contain).width('100%').height('100%')
-          .scale({x: this.zoom, y: this.zoom})
+        Image(this.item.sample ? sampleImage(this.item.sample) : this.url)
+          .objectFit(ImageFit.Contain)
+          .autoResize(true)
+          .attributeModifier(new StillDecodeModifier(this.full, this.decodeSize()))
+          .width('100%').height('100%')
+          .translate({ x: this.offsetX, y: this.offsetY })
+          .scale({ x: this.zoom, y: this.zoom })
+          .onComplete((e) => {
+            if (!e || e.loadingStatus !== 1) return
+            if (e.width > 0 && e.height > 0) {
+              this.imgW = e.width
+              this.imgH = e.height
+            }
+            if (e.contentWidth > 0 && e.contentHeight > 0) {
+              try {
+                const ui = this.getUIContext()
+                this.fitW = ui.px2vp(e.contentWidth)
+                this.fitH = ui.px2vp(e.contentHeight)
+              } catch (_) {
+                this.recomputeFit()
+              }
+            } else {
+              this.recomputeFit()
+            }
+            this.clampOffset()
+          })
           .onError(() => { this.error = '这张图片暂时无法显示' })
           .gesture(GestureGroup(GestureMode.Exclusive,
-            PinchGesture().onActionStart(() => {this.base = this.zoom})
-              .onActionUpdate((e: GestureEvent) => {this.zoom = Math.min(4, Math.max(1, this.base * e.scale))}),
-            TapGesture({count: 2}).onAction(() => {this.zoom = this.zoom > 1 ? 1 : 2})))
+            PinchGesture({ fingers: 2, distance: 1 })
+              .onActionStart(() => { this.base = this.zoom })
+              .onActionUpdate((e: GestureEvent) => {
+                this.zoom = Math.min(4, Math.max(1, this.base * e.scale))
+                this.clampOffset()
+              })
+              .onActionEnd(() => {
+                if (this.zoom <= 1.02) this.zoom = 1
+                this.clampOffset()
+              }),
+            TapGesture({ count: 2 }).onAction(() => {
+              if (this.zoom > 1) {
+                this.zoom = 1
+                this.base = 1
+                this.offsetX = 0
+                this.offsetY = 0
+              } else {
+                this.zoom = 2
+                this.base = 2
+                this.clampOffset()
+              }
+            }),
+            PanGesture({ fingers: 1, distance: 3 }).tag('still_pan')
+              .onActionStart(() => {
+                this.startOffsetX = this.offsetX
+                this.startOffsetY = this.offsetY
+              })
+              .onActionUpdate((e: GestureEvent) => {
+                if (this.zoom <= 1) return
+                this.offsetX = this.startOffsetX + e.offsetX
+                this.offsetY = this.startOffsetY + e.offsetY
+                this.clampOffset()
+              })))
+          .onGestureRecognizerJudgeBegin((event: BaseGestureEvent, current: GestureRecognizer): GestureJudgeResult => {
+            if (current.getTag() !== 'still_pan') return GestureJudgeResult.CONTINUE
+            if (this.zoom <= 1) return GestureJudgeResult.REJECT
+            const pan = event as PanGestureEvent
+            const dx = pan.offsetX ?? 0
+            const dy = pan.offsetY ?? 0
+            const horizontal = Math.abs(dx) > Math.abs(dy)
+            const maxX = this.maxOffsetX()
+            if (maxX <= 1 && horizontal) return GestureJudgeResult.REJECT
+            if (horizontal && dx > 0 && this.offsetX >= maxX - 1) return GestureJudgeResult.REJECT
+            if (horizontal && dx < 0 && this.offsetX <= -maxX + 1) return GestureJudgeResult.REJECT
+            return GestureJudgeResult.CONTINUE
+          })
       }
       if (this.waiting) {
         LoadingProgress().width(32).height(32).color(Color.White)
@@ -60,6 +258,16 @@ struct Still {
           .backgroundColor('#B8152222').borderRadius(12).onClick(() => this.refresh())
       }
     }.width('100%').height('100%').clip(true)
+      .onAreaChange((_: Area, area: Area) => {
+        const w = Number(area.width)
+        const h = Number(area.height)
+        if (w > 0 && h > 0) {
+          this.viewW = w
+          this.viewH = h
+          this.recomputeFit()
+          this.clampOffset()
+        }
+      })
   }
 }
 
@@ -113,7 +321,7 @@ export struct Viewer {
   }
 
   update(): void {
-    this.feed.update(this.frames)
+    this.feed.sync(this.frames, (f: Frame) => f.key())
     if (this.waitForNext && this.at + 1 < this.frames.length) {
       this.waitForNext = false
       this.swipe.showNext()
@@ -153,7 +361,7 @@ export struct Viewer {
 
   @Builder
   round(icon: Resource, label: string, action: () => void) {
-    Button({type: ButtonType.Circle}) {
+    Button({ type: ButtonType.Circle }) {
       Image(icon).width(22).height(22)
     }.width(44).height(44).backgroundColor('#1DF0FFFF').accessibilityText(label)
       .onClick(action)
@@ -179,7 +387,7 @@ export struct Viewer {
         if (!this.current().video() && (this.hinge.left || this.screenWidth) >= 360) {
           Blank().width(44)
         }
-        Column({space: 4}) {
+        Column({ space: 4 }) {
           Text(day(this.current().stamp)).fontSize(16).fontWeight(FontWeight.Medium).fontColor('#FFFFFF')
             .maxLines(1).minFontSize(12).maxFontSize(16)
           Text(clock(this.current().stamp) + '  ·  ' + (this.at + 1) + ' / ' + this.frames.length)
@@ -190,88 +398,99 @@ export struct Viewer {
           if (this.chosen()) { this.round($r('app.media.ic_liked'), '移出桌面精选', () => this.onToggle(this.current())) }
           else { this.round($r('app.media.ic_heart'), '加入桌面精选', () => this.onToggle(this.current())) }
         }
-      }.padding({left: 12, right: this.hinge.left ? this.screenWidth - this.hinge.left + 12 : 12})
+      }.padding({ left: 12, right: this.hinge.left ? this.screenWidth - this.hinge.left + 12 : 12 })
         .height(this.screenHeight < 480 ? 48 : 62).width('100%')
-      Flex({direction: this.hinge.left ? FlexDirection.Row : FlexDirection.Column}) {
-      Swiper(this.swipe) {
-        LazyForEach(this.feed, (f: Frame, index: number) => {
-          Stack() {
-            if (this.at === index && this.playing) {
-              Player({ library: this.library, item: this.playable(), embedded: this.embedded,
-                onEnd: () => this.finish(), onExit: () => { this.playing = false } })
-            } else {
-              Still({library: this.library, item: f, full: this.at === index && this.full})
-              if (f.video() || f.kind === 'live') {
-                Button({type: ButtonType.Circle}) {
-                  Image($r('app.media.ic_play')).width(25)
-                }.height(62).width(62).backgroundColor('#79071616').accessibilityText('播放')
-                  .onClick(() => { this.playing = true })
+      Flex({ direction: this.hinge.left ? FlexDirection.Row : FlexDirection.Column }) {
+        Swiper(this.swipe) {
+          LazyForEach(this.feed, (f: Frame, index: number) => {
+            Stack() {
+              if (this.at === index && this.playing) {
+                Player({ library: this.library, item: this.playable(), embedded: this.embedded,
+                  onEnd: () => this.finish(), onExit: () => { this.playing = false } })
+              } else {
+                Still({
+                  library: this.library,
+                  item: f,
+                  full: this.at === index && this.full,
+                  active: this.at === index,
+                  screenWidth: this.screenWidth,
+                  screenHeight: this.screenHeight
+                })
+                if (f.video() || f.kind === 'live') {
+                  Button({ type: ButtonType.Circle }) {
+                    Image($r('app.media.ic_play')).width(25)
+                  }.height(62).width(62).backgroundColor('#79071616').accessibilityText('播放')
+                    .onClick(() => { this.playing = true })
+                }
               }
-            }
-          }.width('100%').height('100%')
-        }, (f: Frame, index: number) => f.key() + '_' + index)
-      }.loop(false).indicator(false).index(this.at).cachedCount(1).flexGrow(1).flexBasis(0)
-        .width(this.hinge.left ? undefined : '100%').height(this.hinge.left ? '100%' : undefined)
-      .onChange((i: number) => this.choose(i))
-      Column({space: 8}) {
-        if (this.details || this.hinge.left || this.hinge.top) {
-          Text(this.metadata()).fontSize(13).fontColor('#AAE2D2').maxLines(2).textAlign(TextAlign.Center)
-        }
-        if (this.slots() >= 2 && this.frames.length > 1) {
-          Row({space: 6}) {
-            ForEach(this.nearby(), (index: number) => {
-              Stack() {
-                Thumb({library: this.library, item: this.frames[index], compact: true})
-              }.width(46).height(46).opacity(index === this.at ? 1 : 0.62).borderRadius(9)
-                .border({width: index === this.at ? 2 : 0, color: '#AFE9D8'}).clip(true)
-                .onClick(() => this.swipe.changeIndex(index, false))
-            }, (i: number) => this.frames[i].key())
-          }.height(48)
-        }
-        if ((this.hinge.left || (this.hinge.top && this.screenHeight - this.hinge.bottom >= 255)) && this.frames.length > 1) {
-          Row({space: 24}) {
-            this.round($r('app.media.ic_left'), '上一项', (): void => { this.swipe.showPrevious() })
-            Text((this.at + 1) + ' / ' + this.frames.length).fontColor('#DDE8E5').fontSize(14)
-            this.round($r('app.media.ic_right'), '下一项', (): void => { this.swipe.showNext() })
+            }.width('100%').height('100%')
+          }, (f: Frame, index: number) => f.key() + '_' + index)
+        }.loop(false).indicator(false).index(this.at).cachedCount(1).flexGrow(1).flexBasis(0)
+          .width(this.hinge.left ? undefined : '100%').height(this.hinge.left ? '100%' : undefined)
+          .onChange((i: number) => this.choose(i))
+        Column({ space: 8 }) {
+          if (this.details || this.hinge.left || this.hinge.top) {
+            Text(this.metadata()).fontSize(13).fontColor('#AAE2D2').maxLines(2).textAlign(TextAlign.Center)
           }
-        }
-        Text(this.current().name).fontSize(13).fontColor('#A7B7B3').maxLines(1)
-          .textOverflow({overflow: TextOverflow.Ellipsis})
-        Scroll() {
-        Row({space: 9}) {
-          if (this.current().video()) {
-            this.option('auto', () => {
-              this.auto = !this.auto
-              this.waitForNext = false
-            })
-            if (!this.playing) {
-              this.option('播放', () => { this.playing = true })
-            }
-          } else if (this.playing) {
-            this.option('回到照片', () => {this.playing = false})
-          } else {
-            if (!this.current().sample) {
-              this.option('full', () => { this.full = !this.full })
-            }
-            if (this.current().kind === 'live' || this.paired()) {
-              this.option(this.paired() ? '试播同名短片' : '播放动态', () => {
-                this.embedded = false
-                this.playing = true
-              })
-            } else if (!this.current().sample && /\.jpe?g$/i.test(this.current().name)) {
-              this.option('查找内嵌动态', () => { this.embedded = true; this.playing = true })
-            }
-            if (this.current().sample && this.current().kind !== 'live') {
-              this.option('pick', () => this.onToggle(this.current()))
+          if (this.slots() >= 2 && this.frames.length > 1) {
+            Row({ space: 6 }) {
+              ForEach(this.nearby(), (index: number) => {
+                Stack() {
+                  Thumb({ library: this.library, item: this.frames[index], compact: true })
+                }.width(46).height(46).opacity(index === this.at ? 1 : 0.62).borderRadius(9)
+                  .border({ width: index === this.at ? 2 : 0, color: '#AFE9D8' }).clip(true)
+                  .onClick(() => this.swipe.changeIndex(index, false))
+              }, (i: number) => this.frames[i].key())
+            }.height(48)
+          }
+          if ((this.hinge.left || (this.hinge.top && this.screenHeight - this.hinge.bottom >= 255)) && this.frames.length > 1) {
+            Row({ space: 24 }) {
+              this.round($r('app.media.ic_left'), '上一项', (): void => { this.swipe.showPrevious() })
+              Text((this.at + 1) + ' / ' + this.frames.length).fontColor('#DDE8E5').fontSize(14)
+              this.round($r('app.media.ic_right'), '下一项', (): void => { this.swipe.showNext() })
             }
           }
-        }.height(40)
-        }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).height(41).width('100%')
-      }.width(this.hinge.left ? this.screenWidth - this.hinge.left : '100%')
-        .height(this.hinge.top ? this.screenHeight - this.hinge.top : this.hinge.left ? '100%' : undefined)
-        .padding({left: 10 + this.hinge.right - this.hinge.left, right: 10,
-          top: 6 + this.hinge.bottom - this.hinge.top, bottom: this.screenHeight < 480 ? 4 : 12})
-        .justifyContent(FlexAlign.Center).flexShrink(0)
+          Text(this.current().name).fontSize(13).fontColor('#A7B7B3').maxLines(1)
+            .textOverflow({ overflow: TextOverflow.Ellipsis })
+          Scroll() {
+            Row({ space: 9 }) {
+              if (this.current().video()) {
+                this.option('auto', () => {
+                  this.auto = !this.auto
+                  this.waitForNext = false
+                })
+                if (!this.playing) {
+                  this.option('播放', () => { this.playing = true })
+                }
+              } else if (this.playing) {
+                this.option('回到照片', () => { this.playing = false })
+              } else {
+                if (!this.current().sample) {
+                  this.option('full', () => { this.full = !this.full })
+                }
+                if (this.current().kind === 'live' || this.paired()) {
+                  this.option(this.paired() ? '试播同名短片' : '播放动态', () => {
+                    this.embedded = false
+                    this.playing = true
+                  })
+                } else if (!this.current().sample && /\.jpe?g$/i.test(this.current().name)) {
+                  this.option('查找内嵌动态', () => { this.embedded = true; this.playing = true })
+                }
+                if (this.current().sample && this.current().kind !== 'live') {
+                  this.option('pick', () => this.onToggle(this.current()))
+                }
+              }
+            }.height(40)
+          }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).height(41).width('100%')
+        }.width(this.hinge.left ? this.screenWidth - this.hinge.left : '100%')
+          .height(this.hinge.top ? this.screenHeight - this.hinge.top : this.hinge.left ? '100%' : undefined)
+          .padding({
+            left: 10 + this.hinge.right - this.hinge.left,
+            right: 10,
+            top: 6 + this.hinge.bottom - this.hinge.top,
+            bottom: this.screenHeight < 480 ? 4 : 12
+          })
+          .justifyContent(FlexAlign.Center).flexShrink(0)
       }.layoutWeight(1).width('100%')
     }.width('100%').height('100%').backgroundColor('#0C1314')
   }

@@ -3,7 +3,16 @@ import { formBindingData, formProvider } from '@kit.FormKit'
 import { day, Frame } from '../core/Library'
 import type { Selection } from '../core/Library'
 import { calendarDay, cardQueue, yearsAgo } from '../core/Memories'
-import { saveFile, discard, Library } from '../core/Media'
+import { saveFile, discard, saveFileAsync, discardAsync, Library } from '../core/Media'
+
+export class CardBinding {
+  data: formBindingData.FormBindingData
+  file?: fs.File
+  constructor(data: formBindingData.FormBindingData, file?: fs.File) {
+    this.data = data
+    this.file = file
+  }
+}
 
 class Payload {
   pick: string = ''
@@ -82,13 +91,20 @@ export class Picks {
     this.notify()
   }
 
-  private commit(next: Stored): void {
-    const tmp = this.path + '.tmp'
+  private writeAtomic(filePath: string, text: string): void {
+    const tmp = filePath + '.' + Date.now() + '.' + Math.floor(Math.random() * 1e6) + '.tmp'
     try {
-      saveFile(tmp, JSON.stringify(next))
-      fs.renameSync(tmp, this.path)
-    } catch (_) {
+      saveFile(tmp, text)
+      fs.renameSync(tmp, filePath)
+    } finally {
       discard(tmp)
+    }
+  }
+
+  private commit(next: Stored): void {
+    try {
+      this.writeAtomic(this.path, JSON.stringify(next))
+    } catch (_) {
       throw new Error('保存精选失败')
     }
     this.store = next
@@ -115,11 +131,13 @@ export class Picks {
     const next = new Stored()
     next.owner = before.owner
     next.items = [pick].concat(before.items)
+    const imgPath = this.dir + '/' + name
     try {
-      saveFile(this.dir + '/' + name, data)
+      await saveFileAsync(imgPath, data)
+      if (!before.owner || this.store !== before) throw new Error('精选已变更，请重新选择')
       this.commit(next)
     } catch (err) {
-      discard(this.dir + '/' + name)
+      await discardAsync(imgPath)
       throw new Error((err as Error).message || '保存精选失败')
     }
   }
@@ -164,7 +182,7 @@ export class Picks {
       if (history === undefined && fs.accessSync(file)) return
       const state = new CardState()
       state.history = history === true
-      saveFile(file, JSON.stringify(state))
+      this.writeAtomic(file, JSON.stringify(state))
     } catch (_) {}
   }
 
@@ -185,12 +203,12 @@ export class Picks {
       const index = items.findIndex((p: Selection) => p.key === current)
       state.day = calendarDay(now)
       state.offset = items.length ? (index + 1) % items.length : 0
-      saveFile(file, JSON.stringify(state))
+      this.writeAtomic(file, JSON.stringify(state))
       this.update(id)
     } catch (_) {}
   }
 
-  binding(id: string = '', history?: boolean): formBindingData.FormBindingData {
+  openBinding(id: string = '', history?: boolean): CardBinding {
     const state = this.state(id)
     const strict = history ?? state.history
     const now = new Date()
@@ -198,6 +216,7 @@ export class Picks {
     const index = state.day === calendarDay(now) && state.offset < queue.length ? state.offset : 0
     const p = queue[index]
     const payload = new Payload()
+    let opened: fs.File | undefined
     if (strict) {
       payload.title = '历史上的今天'
       if (this.store.items.length) payload.hint = '今天没有往年精选'
@@ -205,6 +224,7 @@ export class Picks {
     if (p) {
       try {
         const fd = fs.openSync(this.pathFor(p), fs.OpenMode.READ_ONLY)
+        opened = fd
         payload.formImages[p.file] = fd.fd
         payload.pick = p.key
         payload.photo = p.file
@@ -212,16 +232,41 @@ export class Picks {
         payload.title = strict ? years + ' 年前的今天' : '今日推荐'
         payload.caption = day(p.stamp)
         payload.canSkip = queue.length > 1 ? 'yes' : ''
-        // The form service consumes the descriptor after onAddForm returns.
-        setTimeout(() => { try { fs.closeSync(fd) } catch (_) {} }, 2500)
-      } catch (_) { payload.hint = '打开映日，重新选择照片' }
+      } catch (_) {
+        if (opened) {
+          try { fs.closeSync(opened) } catch (_) {}
+          opened = undefined
+        }
+        payload.hint = '打开映日，重新选择照片'
+      }
     }
-    return formBindingData.createFormBindingData(payload)
+    try {
+      return new CardBinding(formBindingData.createFormBindingData(payload), opened)
+    } catch (err) {
+      if (opened) { try { fs.closeSync(opened) } catch (_) {} }
+      throw new Error((err as Error).message || '创建卡片数据失败')
+    }
+  }
+
+  binding(id: string = '', history?: boolean): formBindingData.FormBindingData {
+    return this.openBinding(id, history).data
   }
 
   update(id: string, history?: boolean): void {
     if (!/^\d+$/.test(id) || this.isolated) return
-    try { formProvider.updateForm(id, this.binding(id, history)).catch(() => {}) } catch (_) {}
+    this.pushForm(id, history).catch(() => {})
+  }
+
+  private async pushForm(id: string, history?: boolean): Promise<void> {
+    let opened: fs.File | undefined
+    try {
+      const built = this.openBinding(id, history)
+      opened = built.file
+      await formProvider.updateForm(id, built.data)
+    } catch (_) {
+    } finally {
+      if (opened) { try { fs.closeSync(opened) } catch (_) {} }
+    }
   }
 
   private files(): string[] {

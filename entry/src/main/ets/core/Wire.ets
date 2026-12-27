@@ -3,6 +3,18 @@ import { BusinessError } from '@kit.BasicServicesKit'
 import { endpoint, localIp, checkedRange } from './Library'
 import type { Reply, Transport } from './Library'
 import type { StationReply } from './Upload'
+import { recordDiag } from './Diag'
+
+export class RequestCanceledError extends Error {
+  constructor() {
+    super('请求已取消')
+  }
+}
+
+export interface Cancelable<T> {
+  promise: Promise<T>
+  cancel: () => void
+}
 
 export class Part {
   data: ArrayBuffer = new ArrayBuffer(0)
@@ -10,59 +22,181 @@ export class Part {
   mime: string = 'video/mp4'
 }
 
+class ActiveCall {
+  canceled: boolean = false
+  activeSession?: rcp.Session
+  activeReq?: rcp.Request
+  private isClosed: () => boolean
+
+  constructor(isClosed: () => boolean) {
+    this.isClosed = isClosed
+  }
+
+  cancel(): void {
+    this.canceled = true
+    if (this.isClosed()) return
+    const session = this.activeSession
+    const req = this.activeReq
+    if (session && req) {
+      try { session.cancel(req) } catch (_) {}
+    }
+  }
+}
+
+function copyHeaders(source: Record<string, string>): Record<string, string> {
+  const target: Record<string, string> = {}
+  const keys = Object.keys(source)
+  for (let i = 0; i < keys.length; i++) {
+    const k = keys[i]
+    target[k] = source[k]
+  }
+  return target
+}
+
 export class Wire implements Transport {
-  private session: rcp.Session
+  private lanSession?: rcp.Session
+  private publicSession?: rcp.Session
   private origin: string
   private readonly dns?: rcp.DnsConfiguration
-  readonly lan: boolean
+  private readonly lanConfigured: boolean
+  private fallbackPublic: boolean = false
+  private closed: boolean = false
   private compactUrl: string = ''
   private compactMovie?: ArrayBuffer
+
+  get lan(): boolean {
+    return this.lanConfigured && !this.fallbackPublic
+  }
 
   constructor(address: string, bindIp: string) {
     this.origin = endpoint(address)
     const pair = this.origin.slice(8).split(':')
     const ip = localIp(bindIp)
-    this.lan = ip.length > 0
-    const cfg: rcp.Configuration = {
-      proxy: 'no-proxy',
-      transfer: { autoRedirect: false, timeout: {connectMs: 8000, transferMs: 45000} }
-    }
+    this.lanConfigured = ip.length > 0
     if (ip) {
       // Route only this RCP session. The TLS server name remains the DNS name.
-      const rules: rcp.StaticDnsRule[] = [{host: pair[0], port: Number(pair[1] ?? '443'), ipAddresses: [ip]}]
+      const rules: rcp.StaticDnsRule[] = [{ host: pair[0], port: Number(pair[1] ?? '443'), ipAddresses: [ip] }]
       this.dns = { dnsRules: rules }
-      cfg.dns = this.dns
+      this.lanSession = rcp.createSession({
+        requestConfiguration: this.baseConfig(true),
+        connectionConfiguration: { maxConnectionsPerHost: 6 }
+      })
+    } else {
+      this.publicSession = rcp.createSession({
+        requestConfiguration: this.baseConfig(false),
+        connectionConfiguration: { maxConnectionsPerHost: 6 }
+      })
     }
-    this.session = rcp.createSession({
-      requestConfiguration: cfg,
-      connectionConfiguration: { maxConnectionsPerHost: 6 }
-    })
+  }
+
+  private baseConfig(useLanDns: boolean): rcp.Configuration {
+    const cfg: rcp.Configuration = {
+      proxy: 'no-proxy',
+      transfer: { autoRedirect: false, timeout: { connectMs: 8000, transferMs: 45000 } }
+    }
+    if (useLanDns && this.dns) cfg.dns = this.dns
+    return cfg
+  }
+
+  private ensurePublicSession(): rcp.Session {
+    if (!this.publicSession) {
+      this.publicSession = rcp.createSession({
+        requestConfiguration: this.baseConfig(false),
+        connectionConfiguration: { maxConnectionsPerHost: 6 }
+      })
+    }
+    return this.publicSession
+  }
+
+  clearCompact(): void {
+    this.compactMovie = undefined
+    this.compactUrl = ''
   }
 
   close(): void {
-    this.compactMovie = undefined
-    try { this.session.close() } catch (_) {}
+    this.closed = true
+    this.clearCompact()
+    try { this.lanSession?.close() } catch (_) {}
+    try { this.publicSession?.close() } catch (_) {}
+    this.lanSession = undefined
+    this.publicSession = undefined
   }
 
-  private async fetch(request: rcp.Request): Promise<rcp.Response> {
+  private async fetch(
+    buildRequest: (useLanDns: boolean) => rcp.Request,
+    call?: ActiveCall,
+    canFallback?: () => boolean
+  ): Promise<rcp.Response> {
+    if (this.closed) throw new Error('连接已关闭')
+    if (call?.canceled) throw new RequestCanceledError()
+    const usingLan = this.lan && this.lanSession !== undefined
+    const session = usingLan ? this.lanSession! : this.ensurePublicSession()
+    const request = buildRequest(usingLan)
     if (request.url.toString().split('?')[0] !== this.origin + '/webapi/entry.cgi') {
       throw new Error('只允许访问已连接的群晖')
     }
+    if (call) {
+      call.activeSession = session
+      call.activeReq = request
+    }
     let reply: rcp.Response
     try {
-      reply = await this.session.fetch(request)
+      reply = await session.fetch(request)
     } catch (error) {
       const code = (error as BusinessError).code
-      throw new Error('连接失败，请检查 Wi-Fi、端口和 HTTPS 证书域名（' + code + '）')
+      if (code === 1007900992 || call?.canceled) {
+        throw new RequestCanceledError()
+      }
+      const allowFallback = usingLan && !this.closed &&
+        (code === 1007900007 || code === 1007900028) &&
+        (!canFallback || canFallback())
+      if (allowFallback) {
+        this.fallbackPublic = true
+        recordDiag('wire', 'lan_fallback', 'code=' + String(code))
+        const pubSession = this.ensurePublicSession()
+        const retryRequest = buildRequest(false)
+        if (call) {
+          if (call.canceled) throw new RequestCanceledError()
+          call.activeSession = pubSession
+          call.activeReq = retryRequest
+        }
+        try {
+          reply = await pubSession.fetch(retryRequest)
+        } catch (retryError) {
+          const retryCode = (retryError as BusinessError).code
+          if (retryCode === 1007900992 || call?.canceled) {
+            throw new RequestCanceledError()
+          }
+          recordDiag('wire', 'fetch_fail', 'public code=' + String(retryCode))
+          throw new Error('连接失败，请检查 Wi-Fi、端口和 HTTPS 证书域名（' + retryCode + '）')
+        }
+      } else {
+        recordDiag('wire', 'fetch_fail', (usingLan ? 'lan' : 'public') + ' code=' + String(code))
+        throw new Error('连接失败，请检查 Wi-Fi、端口和 HTTPS 证书域名（' + code + '）')
+      }
+    } finally {
+      if (call) {
+        call.activeSession = undefined
+        call.activeReq = undefined
+      }
     }
-    if (reply.statusCode === 401 || reply.statusCode === 403) throw new Error('访问被拒绝，请重新登录或检查权限')
-    if (reply.statusCode < 200 || reply.statusCode >= 300) throw new Error('群晖响应异常（HTTP ' + reply.statusCode + '）')
+    if (reply.statusCode === 401 || reply.statusCode === 403) {
+      recordDiag('wire', 'http_denied', 'status=' + String(reply.statusCode))
+      throw new Error('访问被拒绝，请重新登录或检查权限')
+    }
+    if (reply.statusCode < 200 || reply.statusCode >= 300) {
+      recordDiag('wire', 'http_status', 'status=' + String(reply.statusCode))
+      throw new Error('群晖响应异常（HTTP ' + reply.statusCode + '）')
+    }
     return reply
   }
 
   async post(url: string, headers: Record<string, string>, body: string): Promise<Reply> {
-    headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8'
-    const res = await this.fetch(new rcp.Request(url, 'POST', headers, body))
+    const reqHeaders = copyHeaders(headers)
+    reqHeaders['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8'
+    const res = await this.fetch((_useLanDns: boolean): rcp.Request =>
+      new rcp.Request(url, 'POST', reqHeaders, body)
+    )
     try {
       const data = res.toJSON() as Reply
       if (typeof data.success === 'boolean') return data
@@ -72,19 +206,22 @@ export class Wire implements Transport {
 
   async stationPost(headers: Record<string, string>, content: rcp.RequestContent,
     progress?: rcp.OnUploadProgress): Promise<StationReply> {
-    const request = new rcp.Request(this.origin + '/webapi/entry.cgi', 'POST', headers, content)
-    if (progress) {
-      // Large videos need a longer total timeout. Keep the same HTTPS origin,
-      // optional LAN DNS pin and no-redirect policy as the browsing session.
-      const cfg: rcp.Configuration = {
-        proxy: 'no-proxy',
-        transfer: { autoRedirect: false, timeout: {connectMs: 8000, transferMs: 3600000, inactivityMs: 45000} },
-        tracing: { httpEventsHandler: { onUploadProgress: progress } }
+    const reqHeaders = copyHeaders(headers)
+    const result = await this.fetch((useLanDns: boolean): rcp.Request => {
+      const request = new rcp.Request(this.origin + '/webapi/entry.cgi', 'POST', reqHeaders, content)
+      if (progress) {
+        // Large videos need a longer total timeout. Keep the same HTTPS origin,
+        // optional LAN DNS pin and no-redirect policy as the browsing session.
+        const cfg: rcp.Configuration = {
+          proxy: 'no-proxy',
+          transfer: { autoRedirect: false, timeout: { connectMs: 8000, transferMs: 3600000, inactivityMs: 45000 } },
+          tracing: { httpEventsHandler: { onUploadProgress: progress } }
+        }
+        if (useLanDns && this.dns) cfg.dns = this.dns
+        request.configuration = cfg
       }
-      if (this.dns) cfg.dns = this.dns
-      request.configuration = cfg
-    }
-    const result = await this.fetch(request)
+      return request
+    })
     try {
       const data = result.toJSON() as StationReply
       if (typeof data.success === 'boolean') return data
@@ -92,50 +229,90 @@ export class Wire implements Transport {
     throw new Error('未收到 File Station 响应，请检查连接和账号权限')
   }
 
-  async bytes(url: string, h: Record<string, string>): Promise<ArrayBuffer> {
-    const res = await this.fetch(new rcp.Request(url, 'GET', h))
-    const buffer = res.body
-    if (!buffer || !buffer.byteLength) throw new Error('媒体暂不可用')
-    return buffer
+  bytesWithCancel(url: string, h: Record<string, string>): Cancelable<ArrayBuffer> {
+    const call = new ActiveCall((): boolean => this.closed)
+    const reqHeaders = copyHeaders(h)
+    const promise = this.fetch(
+      (_useLanDns: boolean): rcp.Request => new rcp.Request(url, 'GET', reqHeaders),
+      call
+    ).then((res: rcp.Response): ArrayBuffer => {
+      const buffer = res.body
+      if (!buffer || !buffer.byteLength) throw new Error('媒体暂不可用')
+      return buffer
+    })
+    return {
+      promise: promise,
+      cancel: (): void => { call.cancel() }
+    }
   }
 
-  async range(url: string, h: Record<string, string>, start: number, count: number): Promise<Part> {
-    if (this.compactMovie && this.compactUrl === url) {
-      const cached = new Part()
-      cached.data = this.compactMovie.slice(start, start + count)
-      cached.total = this.compactMovie.byteLength
-      if (!cached.data.byteLength) throw new Error('视频片段超出范围')
-      return cached
+  async bytes(url: string, h: Record<string, string>): Promise<ArrayBuffer> {
+    return this.bytesWithCancel(url, h).promise
+  }
+
+  private async sliceCompact(start: number, count: number): Promise<Part> {
+    const movie = this.compactMovie
+    if (!movie) throw new Error('视频片段超出范围')
+    const cached = new Part()
+    cached.data = movie.slice(start, start + count)
+    cached.total = movie.byteLength
+    if (!cached.data.byteLength) throw new Error('视频片段超出范围')
+    return cached
+  }
+
+  rangeWithCancel(url: string, h: Record<string, string>, start: number, count: number): Cancelable<Part> {
+    if (this.compactMovie && this.compactUrl !== url) {
+      this.clearCompact()
     }
-    h['Range'] = 'bytes=' + start + '-' + (start + count - 1)
-    h['Accept-Encoding'] = 'identity'
+    if (this.compactMovie && this.compactUrl === url) {
+      return {
+        promise: this.sliceCompact(start, count),
+        cancel: (): void => {}
+      }
+    }
+    const call = new ActiveCall((): boolean => this.closed)
+    const promise = this.runRange(url, h, start, count, call)
+    return {
+      promise: promise,
+      cancel: (): void => { call.cancel() }
+    }
+  }
+
+  private async runRange(url: string, h: Record<string, string>, start: number, count: number,
+    call: ActiveCall): Promise<Part> {
+    const reqHeaders = copyHeaders(h)
+    reqHeaders['Range'] = 'bytes=' + start + '-' + (start + count - 1)
+    reqHeaders['Accept-Encoding'] = 'identity'
     // A NAS can ignore Range and reply with the entire original. Enforce the
     // small movie fallback limit while receiving data, before fetch resolves.
-    const request = new rcp.Request(url, 'GET', h)
     const limit = 16 * 1024 * 1024
     let collected = new Uint8Array(0)
     let used = 0
     let overflow = false
-    request.destination = (chunk: ArrayBuffer): void => {
-      if (overflow || !chunk.byteLength) return
-      const required = used + chunk.byteLength
-      if (required > limit) {
-        overflow = true
-        collected = new Uint8Array(0)
-        try { this.session.cancel(request) } catch (_) {}
-        return
+    const buildRequest = (_useLanDns: boolean): rcp.Request => {
+      const request = new rcp.Request(url, 'GET', reqHeaders)
+      request.destination = (chunk: ArrayBuffer): void => {
+        if (overflow || !chunk.byteLength) return
+        const required = used + chunk.byteLength
+        if (required > limit) {
+          overflow = true
+          collected = new Uint8Array(0)
+          call.cancel()
+          return
+        }
+        if (required > collected.length) {
+          const larger = new Uint8Array(Math.min(limit, Math.max(required, 16384, collected.length * 2)))
+          larger.set(collected)
+          collected = larger
+        }
+        collected.set(new Uint8Array(chunk), used)
+        used = required
       }
-      if (required > collected.length) {
-        const larger = new Uint8Array(Math.min(limit, Math.max(required, 16384, collected.length * 2)))
-        larger.set(collected)
-        collected = larger
-      }
-      collected.set(new Uint8Array(chunk), used)
-      used = required
+      return request
     }
     let result: rcp.Response
     try {
-      result = await this.fetch(request)
+      result = await this.fetch(buildRequest, call, (): boolean => used === 0 && !overflow)
     } catch (e) {
       if (overflow) throw new Error('视频响应超出分段读取上限')
       throw e as Error
@@ -147,7 +324,7 @@ export class Wire implements Transport {
       bytes.byteLength <= limit && new DataView(bytes).getUint32(4) === 0x66747970) {
       this.compactMovie = bytes
       this.compactUrl = url
-      return this.range(url, h, start, count)
+      return this.sliceCompact(start, count)
     }
     if (!bytes || result.statusCode !== 206 || bytes.byteLength > count) {
       throw new Error('此播放源未返回分段数据')
@@ -159,5 +336,9 @@ export class Wire implements Transport {
     const mime = String(result.headers['content-type'] ?? result.headers['Content-Type'] ?? '')
     if (mime.startsWith('video/')) res.mime = mime.split(';')[0]
     return res
+  }
+
+  async range(url: string, h: Record<string, string>, start: number, count: number): Promise<Part> {
+    return this.rangeWithCancel(url, h, start, count).promise
   }
 }

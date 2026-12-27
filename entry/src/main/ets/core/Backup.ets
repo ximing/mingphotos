@@ -1,4 +1,5 @@
 import { common, bundleManager } from '@kit.AbilityKit'
+import { BusinessError } from '@kit.BasicServicesKit'
 import { fileIo as fs } from '@kit.CoreFileKit'
 import { connection } from '@kit.NetworkKit'
 import { Phone } from './Phone'
@@ -7,6 +8,12 @@ import type { AssetAlbum, AssetFile, AssetRef } from './Asset'
 import { uploadOriginal } from './NasBackup'
 import type { BackupPort } from './Queue'
 import { BackupConfig, BackupQueue, forOwner, TransferView } from './Queue'
+import { recordDiag } from './Diag'
+
+function errCode(err: BusinessError): string {
+  const code = err?.code
+  return code !== undefined && code !== null ? 'code=' + String(code) : 'err'
+}
 
 // The standard signed build uses the system picker only. Album indexing is
 // offered solely when this app has a matching ACL and permission declaration.
@@ -16,7 +23,9 @@ export function albumCapable(): boolean {
     for (const permission of info.reqPermissionDetails) {
       if (permission.name === 'ohos.permission.READ_IMAGEVIDEO') return true
     }
-  } catch (_) {}
+  } catch (err) {
+    recordDiag('Backup', 'albumCapable', errCode(err as BusinessError))
+  }
   return false
 }
 
@@ -41,7 +50,9 @@ class Handset implements BackupPort {
       const saved = JSON.parse(fs.readTextSync(this.file)) as BackupConfig
       if (saved && saved.owner === owner) previous = saved
       else discard(this.file)
-    } catch (_) {}
+    } catch (err) {
+      recordDiag('Backup', 'start.read', errCode(err as BusinessError))
+    }
     const cfg = forOwner(previous, owner)
     if (!albumCapable()) cfg.automatic = false
     return cfg
@@ -68,23 +79,36 @@ class Handset implements BackupPort {
     try {
       const net = connection.getDefaultNetSync()
       return connection.getNetCapabilitiesSync(net).bearerTypes.includes(connection.NetBearType.BEARER_WIFI)
-    } catch (_) { return false }
+    } catch (err) {
+      recordDiag('Backup', 'wireless', errCode(err as BusinessError))
+      return false
+    }
   }
 
   store(cfg: BackupConfig): void {
     const tmp = this.file + '.tmp'
     const payload = JSON.stringify(cfg)
-    saveFile(tmp, payload)
-    if (fs.readTextSync(tmp) !== payload) throw new Error('备份进度写入不完整')
-    fs.renameSync(tmp, this.file)
+    try {
+      saveFile(tmp, payload)
+      if (fs.readTextSync(tmp) !== payload) throw new Error('备份进度写入不完整')
+      fs.renameSync(tmp, this.file)
+    } catch (err) {
+      recordDiag('Backup', 'store', errCode(err as BusinessError))
+      throw err as Error
+    }
   }
 
   async send(f: AssetFile, stamp: number, pair: string, progress: (sent: number) => void,
     verified?: (path: string) => void): Promise<boolean> {
-    const result = await uploadOriginal(this.library, f.path, f.name, f.size, stamp * 1000, progress, f.hash, pair)
-    if (!result.verified) throw new Error('远端文件尚未通过校验，请重试')
-    if (verified) verified(result.remote)
-    return result.skipped
+    try {
+      const result = await uploadOriginal(this.library, f.path, f.name, f.size, stamp * 1000, progress, f.hash, pair)
+      if (!result.verified) throw new Error('远端文件尚未通过校验，请重试')
+      if (verified) verified(result.remote)
+      return result.skipped
+    } catch (err) {
+      recordDiag('Backup', 'send', errCode(err as BusinessError))
+      throw err as Error
+    }
   }
 }
 
