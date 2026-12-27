@@ -4,7 +4,9 @@ import { rcp } from '@kit.RemoteCommunicationKit'
 import { Photos, form } from './Library'
 import { Library } from './Media'
 import { Wire } from './Wire'
-import { storeOriginal } from './Upload'
+import { storeOriginal, existingCopy, previousOriginal } from './Upload'
+import type { VerifiedCopy } from './Sync'
+import type { AssetFile } from './Asset'
 import type { Station, StationReply, UploadResult } from './Upload'
 
 async function fileDigest(path: string, algorithm: string): Promise<string> {
@@ -51,7 +53,8 @@ class PersonalStation implements Station {
   private onProgress?: (sent: number) => void
   private sum: string = ''
 
-  constructor(api: Photos, wire: Wire, path: string, size: number, onProgress?: (sent: number) => void) {
+  constructor(api: Photos, wire: Wire, path: string, size: number, onProgress?: (sent: number) => void, sum: string = '') {
+    this.sum = sum
     this.api = api
     this.wire = wire
     this.path = path
@@ -122,11 +125,36 @@ class PersonalStation implements Station {
   }
 }
 
+export async function compareExport(library: Library, file: AssetFile, remote: string): Promise<string> {
+  if (!library.api || !library.wire) throw new Error('请重新连接群晖')
+  const station = new PersonalStation(library.api, library.wire, file.path, file.size)
+  return await existingCopy(station, remote, file.size) ? station.checksum() : ''
+}
+
+export async function previousBackup(library: Library, stamp: number, files: AssetFile[]): Promise<VerifiedCopy | undefined> {
+  if (!library.api || !library.wire) throw new Error('请先连接群晖')
+  const pair = files.length === 2 ? files[0].hash + files[1].hash : ''
+  const result: VerifiedCopy = {targets: [], version: '', checksum: ''}
+  for (const file of files) {
+    const station = new PersonalStation(library.api, library.wire, file.path, file.size)
+    const path = await previousOriginal(station, file.name, file.size, stamp * 1000, file.hash, pair)
+    if (!path) return undefined
+    if (!result.targets.length) result.checksum = await station.checksum()
+    result.targets.push(path)
+  }
+  return result
+}
+
+export async function compareReceipt(library: Library, path: string, size: number, sum: string): Promise<boolean> {
+  if (!library.api || !library.wire || !/^[a-f0-9]{32}$/.test(sum)) return false
+  return existingCopy(new PersonalStation(library.api, library.wire, '', size, undefined, sum), path, size)
+}
+
 // Only accept an app-owned export. Keep the source intact for both success
 // and failure. Ownership and cleanup of this export stay with the queue.
 export async function uploadOriginal(library: Library, path: string, name: string, size: number,
   takenMs: number, onProgress?: (sent: number) => void, sha256: string = '',
-  pairKey: string = ''): Promise<UploadResult> {
+  pairKey: string = '', checked?: (sum: string) => void): Promise<UploadResult> {
   if (library.demo || !library.api || !library.wire) throw new Error('请先连接群晖再备份原件')
   library.api.headers()
   try {
@@ -136,5 +164,7 @@ export async function uploadOriginal(library: Library, path: string, name: strin
   } catch (_) { throw new Error('本机原件不完整，请重新选择') }
   const digest = sha256 || await fileDigest(path, 'sha256')
   const station = new PersonalStation(library.api, library.wire, path, size, onProgress)
-  return storeOriginal(station, name, size, takenMs, digest, pairKey)
+  const result = await storeOriginal(station, name, size, takenMs, digest, pairKey)
+  if (checked && result.verified) checked(await station.checksum())
+  return result
 }

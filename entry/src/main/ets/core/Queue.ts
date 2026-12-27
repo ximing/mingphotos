@@ -1,3 +1,4 @@
+import type { VerifiedCopy } from './Sync'
 import type { AssetAlbum, AssetFile, AssetRef } from './Asset'
 
 // The current batch tracks retries. The independent history contains only
@@ -10,6 +11,9 @@ export class BackupRow {
   status: string = 'pending'
   targets: string[] = []
   verifiedAt: number = 0
+  checksum: string = ''
+  version: string = ''
+  pass: string = ''
 }
 
 function pending(row: BackupRow): boolean {
@@ -25,6 +29,11 @@ function describeRow(item: AssetRef): BackupRow {
   return row
 }
 
+function safeTarget(path: string): boolean {
+  return typeof path === 'string' && path.startsWith('/home/Photos/') && !/[\\\x00-\x1f\x7f]/.test(path) &&
+    path.slice(13).split('/').every((part: string) => !!part && part !== '.' && part !== '..')
+}
+
 function safeBatch(rows: BackupRow[]): BackupRow[] {
   if (!Array.isArray(rows) || rows.length > 50) return []
   const result: BackupRow[] = []
@@ -34,8 +43,7 @@ function safeBatch(rows: BackupRow[]): BackupRow[] {
       typeof r.name !== 'string' || !r.name || /[\/\\\x00-\x1f]/.test(r.name) ||
       typeof r.moving !== 'boolean' || !Number.isSafeInteger(r.bytes) || r.bytes < 0 ||
       !['pending','failed','saved','skipped'].includes(r.status) || !Array.isArray(r.targets) ||
-      r.targets.length > (r.moving ? 2 : 1) || r.targets.some((p: string) =>
-        typeof p !== 'string' || !p.startsWith('/home/Photos/MobileBackup/映日/') || p.includes('/../'))) return []
+      r.targets.length > (r.moving ? 2 : 1) || r.targets.some((p: string) => !safeTarget(p))) return []
     seen.add(r.key)
     const row = new BackupRow()
     row.key = r.key
@@ -45,6 +53,9 @@ function safeBatch(rows: BackupRow[]): BackupRow[] {
     row.status = r.status
     row.targets = r.targets.slice()
     row.verifiedAt = Number.isSafeInteger(r.verifiedAt) && r.verifiedAt > 0 ? r.verifiedAt : 0
+    if (typeof r.checksum === 'string' && /^[a-f0-9]{32}$/.test(r.checksum)) row.checksum = r.checksum
+    if (typeof r.version === 'string' && r.version.length <= 512 && !r.version.includes('file:')) row.version = r.version
+    if (typeof r.pass === 'string' && /^[0-9-]{1,48}$/.test(r.pass)) row.pass = r.pass
     result.push(row)
   }
   return result
@@ -54,8 +65,12 @@ function verifiedRow(value: BackupRow): BackupRow | undefined {
   const row = safeBatch([value])[0]
   if (!row || pending(row) || row.targets.length !== (row.moving ? 2 : 1)) return undefined
   for (const target of row.targets) {
-    if (!/^\/home\/Photos\/MobileBackup\/映日\/\d{4}\/(0[1-9]|1[0-2])\/[^/\\\x00-\x1f]+$/.test(target)) return undefined
+    // An old receipt has no checksum and is valid only in the original export tree.
+    if ((!row.checksum || !row.verifiedAt) &&
+      !/^\/home\/Photos\/MobileBackup\/映日\/\d{4}\/(0[1-9]|1[0-2])\/[^/\\\x00-\x1f]+$/.test(target)) return undefined
   }
+  if (row.moving && row.targets[0].slice(0, row.targets[0].lastIndexOf('/')) !==
+    row.targets[1].slice(0, row.targets[1].lastIndexOf('/'))) return undefined
   if (row.moving && (row.targets[0] === row.targets[1] || !/\.mp4$/i.test(row.targets[1]))) return undefined
   return row
 }
@@ -76,6 +91,12 @@ export class BackupConfig {
   wifi: boolean = true
   checkpoint: string = ''
   revisions: string[] = []
+  // Deliberately excluded versions are never evidence of a successful upload.
+  baseline: string[] = []
+  initializing: boolean = false
+  newOnly: boolean = false
+  since: number = 0
+  pass: string = ''
   last: number = 0
   manual: BackupRow[] = []
 }
@@ -94,6 +115,16 @@ export class TransferView {
   skipped: number = 0
   known: number = 0
   historyCount: number = 0
+  albumUri: string = ''
+  rule: string = 'resume'
+  currentKey: string = ''
+  activity: string = ''
+  inspected: boolean = false
+  itemFailed: boolean = false
+  recognized: number = 0
+  excluded: number = 0
+  taskCount: number = 0
+  revision: number = 0
   failed: number = 0
   skippedFailed: number = 0
   total: number = 0
@@ -108,7 +139,17 @@ export class TransferView {
   unknownSize: boolean = false
 }
 
+export type SyncMode = 'resume' | 'all' | 'new'
+
+export interface Reconciler {
+  scan(items: AssetRef[], proceed: (count: number) => boolean): Promise<boolean>
+  find(item: AssetRef, files: AssetFile[], preview?: boolean): Promise<VerifiedCopy | undefined>
+  remember(item: AssetRef, copy: VerifiedCopy): void
+  forget(item: AssetRef, path: string): void
+}
+
 export interface BackupPort {
+  sync?: Reconciler
   history?: BackupHistory
   pick(moving: boolean): Promise<AssetRef[]>
   albums(): Promise<AssetAlbum[]>
@@ -116,7 +157,7 @@ export interface BackupPort {
   prepare(item: AssetRef): Promise<AssetFile[]>
   release(files: AssetFile[]): void
   send(file: AssetFile, stamp: number, group: string, progress: (sent: number) => void,
-    verified?: (path: string) => void): Promise<boolean>
+    verified?: (path: string, checksum?: string) => void): Promise<boolean>
   wireless(): boolean
   store(config: BackupConfig): void
   close(): void
@@ -133,6 +174,12 @@ export function forOwner(value: BackupConfig, owner: string): BackupConfig {
     cfg.album = value.album
     cfg.label = value.label
     cfg.automatic = value.automatic === true
+    cfg.initializing = value.initializing === true
+    cfg.newOnly = value.newOnly === true
+    if (Number.isSafeInteger(value.since) && value.since > 0) cfg.since = value.since
+    if (Array.isArray(value.baseline) && value.baseline.every((s: string) =>
+      typeof s === 'string' && /^[0-9a-zA-Z_.-]{1,128}$/.test(s))) cfg.baseline = value.baseline.slice()
+    if (typeof value.pass === 'string' && /^[0-9-]{1,48}$/.test(value.pass)) cfg.pass = value.pass
     // Legacy newest/marked checkpoints cannot prove coverage below the old head.
     // Without a full revision index, verify the album once on the next pass.
     if (Array.isArray(value.revisions) && value.revisions.length > 0 && value.checkpoint === value.revisions[0] &&
@@ -159,8 +206,14 @@ export class BackupQueue {
   private page: AssetRef[] = []
   private seen: Set<string> = new Set()
   private records: Map<string, BackupRow> = new Map()
+  private missing: Set<string> = new Set()
   private rechecking: boolean = false
   private verified: Set<string> = new Set()
+  private baseline: Set<string> = new Set()
+  private task: Map<string, BackupRow> = new Map()
+  private revision: number = 0
+  private indexed: boolean = false
+  private stopCheck: boolean = false
   private snapshot?: Set<string>
   private changes: number = 0
   private complete: boolean = true
@@ -178,8 +231,15 @@ export class BackupQueue {
     try {
       const saved = port.history?.read() ?? []
       for (const value of saved) {
+        if (value?.status === 'missing' && typeof value.key === 'string' &&
+          /^[0-9a-zA-Z_.-]{1,128}$/.test(value.key) && Array.isArray(value.targets) && !value.targets.length) {
+          this.records.delete(value.key)
+          this.missing.add(value.key)
+          continue
+        }
         const row = verifiedRow(value)
         if (row) {
+          this.missing.delete(row.key)
           this.records.delete(row.key)
           this.records.set(row.key, row)
         }
@@ -187,6 +247,10 @@ export class BackupQueue {
       // Upgrade the last legacy receipt. A pending row or a partial live
       // pair is never evidence that a revision reached the NAS.
       for (const value of config.manual) {
+        if (this.missing.has(value.key)) {
+          this.clearReceipt(value)
+          continue
+        }
         const row = verifiedRow(value)
         if (row && !this.records.has(row.key)) this.record(row)
       }
@@ -202,14 +266,58 @@ export class BackupQueue {
       !term || row.name.toLowerCase().includes(term))
   }
 
+  tasks(query: string = '', filter: string = ''): BackupRow[] {
+    const term = query.trim().toLowerCase()
+    const source = this.scanning ? Array.from(this.task.values()) :
+      this.view.rows.length ? this.view.rows : this.cfg.manual
+    return source.filter((r: BackupRow) => {
+      if (term && !r.name.toLowerCase().includes(term)) return false
+      if (filter === 'done') return r.status === 'saved' || r.status === 'skipped'
+      return !filter || r.status === filter
+    })
+  }
+
+  private remember(item: AssetRef, row: BackupRow): void {
+    if (row.checksum) this.port.sync?.remember(item, row)
+  }
+
+  private clearReceipt(row: BackupRow): void {
+    row.status = 'pending'
+    row.targets = []
+    row.verifiedAt = 0
+    row.version = ''
+    row.checksum = ''
+    row.pass = ''
+  }
+
+  // A completed negative check must supersede both the journal and any
+  // legacy last-batch receipt. Never invalidate on a network or API error.
+  private invalidate(item: AssetRef): void {
+    const known = this.completed(item)
+    if (this.missing.has(item.key) || (!known && !this.cfg.revisions.includes(item.key))) return
+    const row = describeRow(item)
+    row.status = 'missing'
+    try { this.port.history?.append(row) }
+    catch (_) { throw new Error('无法更新本机记录，请检查存储空间后重试') }
+    this.missing.add(item.key)
+    this.records.delete(item.key)
+    if (known) this.port.sync?.forget(item, known.targets[0])
+    for (const old of this.cfg.manual) {
+      if (old.key === item.key) this.clearReceipt(old)
+    }
+    this.revision++
+  }
+
   private record(row: BackupRow): void {
     try {
       this.port.history?.append(row)
     } catch (_) {
       throw new Error('群晖已校验，本机无法保存备份记录。请检查存储空间后重试。')
     }
+    this.missing.delete(row.key)
     this.records.delete(row.key)
     this.records.set(row.key, row)
+    this.revision++
   }
 
   private completed(item: AssetRef): BackupRow | undefined {
@@ -223,11 +331,20 @@ export class BackupQueue {
     const s = this.view
     const snap = new TransferView()
     snap.phase = s.phase
+    snap.itemFailed = s.phase === 'failed' && !!s.currentKey
     snap.message = s.message
     snap.current = s.current
     snap.status = s.status
     snap.albums = s.albums.slice()
     snap.albumName = this.cfg.label
+    snap.albumUri = this.cfg.album
+    snap.rule = this.cfg.initializing ? 'new' : this.cfg.pass ? 'all' : this.cfg.newOnly ? 'new' : 'resume'
+    snap.currentKey = s.currentKey
+    snap.activity = s.activity
+    snap.inspected = s.inspected
+    snap.recognized = s.recognized
+    snap.excluded = s.excluded
+    snap.revision = this.revision
     snap.automatic = this.cfg.automatic
     snap.wifi = this.cfg.wifi
     snap.videos = this.cfg.videos
@@ -242,9 +359,10 @@ export class BackupQueue {
     snap.last = this.cfg.last
     snap.recent = s.recent.slice()
     snap.manual = !this.scanning && s.rows.length > 0
-    snap.prior = !snap.manual && this.free() && this.cfg.manual.length > 0
+    snap.prior = !this.scanning && !snap.manual && this.free() && this.cfg.manual.length > 0
     snap.rows = snap.prior ? this.cfg.manual.slice() : s.rows.slice()
-    snap.remaining = snap.rows.filter(pending).length
+    snap.taskCount = this.scanning ? this.task.size : snap.rows.length
+    snap.remaining = this.scanning ? this.page.length : snap.rows.filter(pending).length
     snap.selectedBytes = s.selectedBytes
     snap.unknownSize = s.unknownSize
     this.report(snap)
@@ -318,6 +436,10 @@ export class BackupQueue {
     this.blocked = false
     this.rechecking = false
     this.verified.clear()
+    this.baseline.clear()
+    this.task.clear()
+    this.indexed = false
+    this.revision++
     this.snapshot = undefined
     this.changes = 0
     this.complete = true
@@ -331,7 +453,7 @@ export class BackupQueue {
     if (!this.scanning && this.view.rows.length > 0) {
       return this.view.rows.filter((r: BackupRow) => r.status === 'failed').length
     }
-    return this.skippedFailed + (this.view.phase === 'failed' ? 1 : 0)
+    return this.skippedFailed + (this.view.phase === 'failed' && this.view.currentKey ? 1 : 0)
   }
 
   async pick(moving: boolean = false, recover: boolean = false): Promise<void> {
@@ -377,9 +499,11 @@ export class BackupQueue {
   }
 
   private planSelection(rows: BackupRow[], recheck: boolean): void {
+    this.view.inspected = false
     this.view.rows = rows
     this.view.total = rows.length
     this.view.known = 0
+    this.view.recognized = 0
     this.view.selectedBytes = 0
     this.view.unknownSize = false
     let moving = 0
@@ -387,7 +511,10 @@ export class BackupQueue {
       const row = rows[i]
       const previous = recheck ? undefined : this.completed(this.page[i])
       if (previous) {
+        this.remember(this.page[i], previous)
         row.status = 'skipped'
+        row.checksum = previous.checksum
+        row.version = previous.version
         row.targets = previous.targets.slice()
         row.verifiedAt = previous.verifiedAt
         this.view.known++
@@ -397,6 +524,7 @@ export class BackupQueue {
         if (!row.bytes || row.moving) this.view.unknownSize = true
       }
     }
+    this.revision++
     this.view.skipped = this.view.known
     this.view.status = this.view.known === rows.length ? '本机已有这 ' + rows.length + ' 项的校验记录，无需重复上传。' :
       this.view.known ? '已备份 ' + this.view.known + ' 项，本次只处理其余 ' + (rows.length - this.view.known) + ' 项' :
@@ -407,6 +535,94 @@ export class BackupQueue {
     if (!this.alive || this.scanning || this.confirmed || this.view.phase !== 'ready' || !this.view.known) return
     this.planSelection(this.page.map(describeRow), true)
     this.show()
+  }
+
+  stopInspection(): void {
+    if (this.view.phase === 'checking') this.stopCheck = true
+  }
+
+  private canInspect(): boolean {
+    return this.alive && !this.stopCheck && this.visible && (!this.cfg.wifi || this.port.wireless())
+  }
+
+  // The manual preflight has no upload path. Only verified matches are
+  // journalled, and the last confirmed batch stays intact until confirmation.
+  async inspect(): Promise<void> {
+    if (!this.alive || this.confirmed || this.scanning || !this.port.sync || this.view.phase !== 'ready') return
+    const sync = this.port.sync
+    const state = this.view
+    this.stopCheck = false
+    state.phase = 'checking'
+    state.message = ''
+    state.recognized = 0
+    state.skipped = 0
+    this.planSelection(this.page.map(describeRow), true)
+    const stopped = '核对中止，未上传。请保持前台和网络连接后重新核对。'
+    try {
+      const finished = await sync.scan(this.page, (count: number) => {
+        if (!this.canInspect()) return false
+        state.status = '正在读取个人空间索引  ·  ' + count + ' 项'
+        this.show()
+        return true
+      })
+      if (!finished) throw new Error(stopped)
+      for (let i = 0; i < this.page.length; i++) {
+        if (!this.canInspect()) throw new Error(stopped)
+        const item = this.page[i]
+        state.currentKey = item.key
+        state.activity = '核对中'
+        state.status = '仅核对，不上传  ·  ' + (i + 1) + ' / ' + this.page.length
+        state.current = item.name
+        this.revision++
+        this.show()
+        const files = await this.port.prepare(item)
+        try {
+          if (!this.canInspect()) throw new Error(stopped)
+          const copy = await sync.find(item, files, true)
+          if (!this.canInspect()) throw new Error(stopped)
+          if (copy) {
+            const row = describeRow(item)
+            row.targets = copy.targets.slice()
+            row.checksum = copy.checksum
+            row.version = copy.version
+            row.verifiedAt = Date.now()
+            row.status = 'skipped'
+            const receipt = verifiedRow(row)
+            if (!receipt) throw new Error('未能核对全部资源，请重试')
+            this.record(receipt)
+            this.remember(item, receipt)
+            state.rows[i] = row
+            state.known++
+            state.recognized++
+            state.skipped++
+          } else this.invalidate(item)
+        } finally { this.port.release(files) }
+      }
+      if (!this.canInspect()) throw new Error(stopped)
+      state.inspected = true
+      state.message = '已核对 ' + state.total + ' 项，群晖已有 ' + state.known + ' 项，待备份 ' +
+        (state.total - state.known) + ' 项。尚未上传。'
+    } catch (e) {
+      if (!this.alive) return
+      state.message = (e as Error).message || stopped
+    } finally {
+      if (this.alive) {
+        state.selectedBytes = 0
+        state.unknownSize = false
+        for (const row of state.rows) {
+          if (!pending(row)) continue
+          state.selectedBytes += row.bytes
+          if (row.moving || !row.bytes) state.unknownSize = true
+        }
+        state.phase = 'ready'
+        state.status = ''
+        state.activity = ''
+        state.currentKey = ''
+        state.current = ''
+        this.revision++
+        this.show()
+      }
+    }
   }
 
   async chooseAlbum(): Promise<void> {
@@ -427,18 +643,31 @@ export class BackupQueue {
     this.show()
   }
 
-  enable(index: number, videos: boolean): void {
+  enable(index: number, videos: boolean, mode: SyncMode = 'resume'): void {
     if (!this.alive || this.view.phase !== 'albums') return
     const opt = this.view.albums[index]
     if (!opt || !opt.uri) return
-    if (this.cfg.album !== opt.uri || this.cfg.videos !== videos) this.clearCursor()
+    const changed = this.cfg.album !== opt.uri || this.cfg.videos !== videos
+    if (changed || mode !== 'resume') {
+      this.clearCursor()
+      this.cfg.baseline = []
+      this.cfg.newOnly = mode === 'new'
+      this.cfg.initializing = this.cfg.newOnly
+      this.cfg.since = this.cfg.newOnly ? Math.floor(Date.now() / 1000) : 0
+      this.cfg.pass = ''
+    }
     this.cfg.album = opt.uri
     this.cfg.label = opt.name
     this.cfg.videos = videos
     this.cfg.automatic = true
     this.view.phase = 'idle'
-    if (this.persist()) this.startAlbum()
+    if (mode === 'all' && this.port.history) this.cfg.pass = this.passId()
+    if (this.persist()) this.startAlbum(mode === 'all' && !this.port.history)
     else { this.cfg.automatic = false; this.show() }
+  }
+
+  private passId(): string {
+    return String(Date.now()) + '-' + String(Math.floor(Math.random() * 1000000))
   }
 
   private clearCursor(): void {
@@ -449,8 +678,22 @@ export class BackupQueue {
   startAlbum(recheck: boolean = false): void {
     if (!this.free() || !this.cfg.album || !this.cfg.automatic) return
     this.reset()
-    this.rechecking = recheck
-    if (!recheck) this.verified = new Set<string>(this.cfg.revisions)
+    if (recheck) {
+      this.cfg.initializing = false
+      this.cfg.newOnly = false
+      this.cfg.baseline = []
+      // Preserve the previous completed checkpoint until the new pass is complete.
+      if (this.port.history) {
+        this.cfg.pass = this.passId()
+        if (!this.persist()) return
+      }
+    }
+    this.rechecking = recheck || !!this.cfg.pass
+    this.baseline = new Set<string>(this.cfg.baseline)
+    if (!this.rechecking) {
+      this.verified = new Set<string>(this.cfg.revisions)
+      for (const key of this.missing) this.verified.delete(key)
+    }
     this.scanning = true
     this.complete = false
     this.view.phase = 'ready'
@@ -466,7 +709,7 @@ export class BackupQueue {
   }
 
   cancel(): void {
-    if (!this.alive || ['running','picking'].includes(this.view.phase)) return
+    if (!this.alive || ['running','picking','checking'].includes(this.view.phase)) return
     if (this.scanning && this.cfg.automatic && this.view.phase !== 'done') {
       this.cfg.automatic = false
       this.persist()
@@ -507,11 +750,14 @@ export class BackupQueue {
   // independent of tie ordering, then verify once more after the last transfer.
   private async scanAlbum(): Promise<void> {
     this.view.current = ''
-    this.view.status = this.snapshot ? '正在核对相册' : '正在检查新增内容'
+    this.view.currentKey = ''
+    this.view.activity = ''
+    this.view.status = this.cfg.initializing ? '正在记录当前相册，已有项目不会上传' : this.snapshot ? '正在核对相册' : '正在检查新增内容'
     this.show()
     const keys = new Set<string>()
     const uris = new Set<string>()
     const pending: AssetRef[] = []
+    const snapshotItems: AssetRef[] = []
     while (true) {
       if (this.wait()) return
       const batch = await this.port.scan(this.cfg.album, keys.size, this.limit)
@@ -526,9 +772,7 @@ export class BackupQueue {
         }
         keys.add(item.key)
         uris.add(item.uri)
-        if (!this.verified.has(item.key) && !this.skippedKeys.has(item.key) &&
-          (this.rechecking || !this.completed(item)) &&
-          (this.cfg.videos || !item.video || item.isMoving)) pending.push(item)
+        snapshotItems.push(item)
       }
       if (batch.length < this.limit) break
     }
@@ -540,6 +784,40 @@ export class BackupQueue {
       this.albumChanged()
       return
     }
+    if (this.cfg.initializing) {
+      this.baseline.clear()
+      for (const item of snapshotItems) {
+        if (!this.cfg.since || !item.added || item.added <= this.cfg.since) this.baseline.add(item.key)
+      }
+      this.cfg.baseline = Array.from(this.baseline)
+      this.cfg.initializing = false
+      if (!this.persist()) {
+        this.cfg.initializing = true
+        throw new Error('本机未能保存新增项目起点，已暂停备份')
+      }
+    }
+    this.view.excluded = 0
+    this.task.clear()
+    for (const item of snapshotItems) {
+      const known = this.completed(item)
+      const row = describeRow(item)
+      if (this.skippedKeys.has(item.key)) {
+        row.status = 'failed'
+      } else if (this.baseline.has(item.key) || (!this.cfg.videos && item.video && !item.isMoving)) {
+        row.status = 'excluded'
+        this.view.excluded++
+      } else if (this.verified.has(item.key) || (known && (!this.rechecking || (!!this.cfg.pass && known.pass === this.cfg.pass)))) {
+        if (known) {
+          this.remember(item, known)
+          row.status = known.status
+          row.targets = known.targets.slice()
+          row.verifiedAt = known.verifiedAt
+        } else row.status = 'skipped'
+      } else pending.push(item)
+      this.task.set(item.key, row)
+    }
+    this.revision++
+    this.indexed = false
     this.page = pending
     this.view.total += pending.length
     this.complete = pending.length === 0
@@ -547,22 +825,34 @@ export class BackupQueue {
 
   private async transfer(item: AssetRef): Promise<boolean> {
     this.view.current = item.name
+    this.view.currentKey = item.key
+    this.view.activity = '核对中'
+    this.revision++
     this.view.status = item.isMoving ? '正在读取动态照片' : '正在读取原件'
     this.view.percent = 0
     this.show()
-    const row = this.scanning ? describeRow(item) : this.view.rows.find((r: BackupRow) => r.key === item.key)
+    const row = this.scanning ? this.task.get(item.key) : this.view.rows.find((r: BackupRow) => r.key === item.key)
     if (!row) throw new Error('未找到备份项目，请重新选择')
-    row.status = 'pending'
-    row.targets = []
+    this.clearReceipt(row)
     const files = await this.port.prepare(item)
     try {
       if (!this.alive) return false
       if (files.length < 1 || (item.isMoving && files.length < 2)) throw new Error('动态照片缺少配套文件，未写入')
       const pair = files.length === 2 ? files[0].hash + files[1].hash : ''
+      if (this.wait()) return false
+      const copy = await this.port.sync?.find(item, files)
+      if (this.wait()) return false
       let skipped = true
-      for (let i = 0; i < files.length; i++) {
+      if (copy) {
+        row.targets = copy.targets.slice()
+        row.checksum = copy.checksum
+        row.version = copy.version
+      }
+      for (let i = 0; !copy && i < files.length; i++) {
         if (this.wait()) return false
         const file = files[i]
+        this.view.activity = '上传与校验'
+        this.revision++
         this.view.status = (pair ? '动态照片 ' + (i + 1) + '/2  ·  ' : '') + '上传与校验'
         this.view.percent = Math.floor(i * 100 / files.length)
         this.show()
@@ -570,17 +860,27 @@ export class BackupQueue {
           if (!this.alive || this.view.phase !== 'running' || file.size < 1) return
           const progress = Math.min(99, Math.floor(100 * (i + Math.min(bytes / file.size, 1)) / files.length))
           if (progress > this.view.percent) { this.view.percent = progress; this.show() }
-        }, (target: string) => {
-          if (this.alive) row.targets[i] = target
+        }, (target: string, checksum?: string) => {
+          if (this.alive) {
+            row.targets[i] = target
+            if (!i && checksum) row.checksum = checksum
+          }
         })
         if (!this.alive) return false
         skipped = skipped && existing
       }
       row.status = skipped ? 'skipped' : 'saved'
       row.verifiedAt = Date.now()
+      row.pass = this.scanning ? this.cfg.pass : ''
       const receipt = verifiedRow(row)
-      if (receipt) this.record(receipt)
+      if (receipt) {
+        this.record(receipt)
+        this.remember(item, receipt)
+      }
       else if (this.port.history) throw new Error('未能记录全部已校验的目标文件，请重试')
+      this.view.currentKey = ''
+      this.view.activity = ''
+      if (copy) this.view.recognized++
       if (skipped) this.view.skipped++
       else this.view.saved++
       this.view.recent = [(skipped ? '已存在  ·  ' : '已校验  ·  ') + item.name].concat(this.view.recent).slice(0, 5)
@@ -590,7 +890,7 @@ export class BackupQueue {
   }
 
   skipFailed(): void {
-    if (!this.alive || this.view.phase !== 'failed' || !this.page.length) return
+    if (!this.alive || this.view.phase !== 'failed' || !this.page.length || !this.view.currentKey) return
     const dropped = this.page.shift()
     if (!dropped) return
     this.skippedFailed++
@@ -653,6 +953,7 @@ export class BackupQueue {
       this.snapshot = undefined
       if (this.view.phase === 'failed') this.changes = 0
     }
+    this.indexed = false
     this.view.phase = 'running'
     this.view.message = ''
     this.view.failed = this.failedCount()
@@ -667,6 +968,20 @@ export class BackupQueue {
           await this.scanAlbum()
           if (this.view.phase !== 'running') return
           continue
+        }
+        if (this.port.sync && !this.indexed) {
+          this.view.current = ''
+          this.view.currentKey = ''
+          this.view.activity = ''
+          this.view.percent = 0
+          this.indexed = await this.port.sync.scan(this.page, (n: number) => {
+            if (this.wait()) return false
+            this.view.status = '正在核对群晖个人空间  ·  已扫描 ' + n + ' 项'
+            this.show()
+            return true
+          })
+          if (this.wait()) return
+          if (!this.indexed) throw new Error('群晖索引核对中断，请重试')
         }
         if (!await this.transfer(this.page[0])) return
         if (this.scanning) this.verified.add(this.page[0].key)
@@ -688,6 +1003,7 @@ export class BackupQueue {
       }
       if (!this.alive) return
       if (this.scanning && this.snapshot && !this.hadSkippedError) {
+        this.cfg.pass = ''
         this.cfg.revisions = Array.from(this.snapshot)
         this.cfg.checkpoint = this.cfg.revisions[0] ?? ''
       }
@@ -706,7 +1022,13 @@ export class BackupQueue {
       if (!this.persist()) this.view.message = '已完成核对，本机未能保存结果。下次备份将重新核对。'
     } catch (e) {
       if (!this.alive) return
-      if (!this.scanning && this.page.length) {
+      this.view.activity = ''
+      this.revision++
+      if (this.scanning && this.page.length && this.view.currentKey) {
+        const row = this.task.get(this.page[0].key)
+        if (row) row.status = 'failed'
+      }
+      if (!this.scanning && this.page.length && this.view.currentKey) {
         const key = this.page[0].key
         const row = this.view.rows.find((r: BackupRow) => r.key === key)
         if (row) row.status = 'failed'

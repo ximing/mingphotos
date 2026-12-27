@@ -1,6 +1,7 @@
 import { common } from '@kit.AbilityKit'
 import { fileIo as fs, fileUri } from '@kit.CoreFileKit'
 import { Frame, Photos, isImage, movieOffset, sampleFrames, Batch, AlbumPage, PhotoAlbum, PAGE_SIZE } from './Library'
+import { LocalPhotos } from './Sync'
 import { SmartAlbums } from './Smart'
 import { Wire, RequestCanceledError } from './Wire'
 import type { Cancelable } from './Wire'
@@ -95,6 +96,7 @@ export class Library {
 
   setOwner(owner: string): void {
     if (!this.demo && owner !== this.user) {
+      this.local.clear()
       if (this.user) this.clearPreviews()
       this.restorePreviews(owner)
     }
@@ -140,6 +142,7 @@ export class Library {
   private ctx: common.UIAbilityContext
   private origin: string
   readonly wire?: Wire
+  readonly local: LocalPhotos = new LocalPhotos()
   readonly smart: SmartAlbums
   readonly gallery: Gallery
   readonly api?: Photos
@@ -374,6 +377,7 @@ export class Library {
     else this.writeIndex()
     this.invalidatePages()
     this.searches = []
+    this.local.clear()
     this.closed = true
     while (this.thumbTail) {
       const queued = this.popThumb()

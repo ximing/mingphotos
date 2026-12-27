@@ -48,6 +48,8 @@ struct Still {
   private fitW: number = 0
   private fitH: number = 0
   private cancelTask?: () => void
+  private local: boolean = false
+  private localFailed: boolean = false
 
   aboutToAppear(): void { this.refresh() }
 
@@ -130,6 +132,19 @@ struct Still {
     this.abortPending()
     const step = ++this.step
     const size = this.full ? 'full' : 'xl'
+    this.local = false
+    if (!this.localFailed && !this.item.video()) {
+      this.waiting = true
+      const uri = await this.library.local.original(this.item)
+      if (this.step !== step) return
+      if (uri) {
+        this.local = true
+        this.url = uri
+        this.error = ''
+        this.waiting = false
+        return
+      }
+    }
     const cached = this.library.peekPicture(this.item, size)
     if (cached) {
       this.url = cached
@@ -201,7 +216,13 @@ struct Still {
             }
             this.clampOffset()
           })
-          .onError(() => { this.error = '这张图片暂时无法显示' })
+          .onError(() => {
+            if (this.local) {
+              this.localFailed = true
+              this.url = ''
+              this.refresh()
+            } else this.error = '这张图片暂时无法显示'
+          })
           .gesture(GestureGroup(GestureMode.Exclusive,
             PinchGesture({ fingers: 2, distance: 1 })
               .onActionStart(() => { this.base = this.zoom })

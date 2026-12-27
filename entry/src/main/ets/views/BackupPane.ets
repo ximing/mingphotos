@@ -1,5 +1,6 @@
 import { sizeLabel } from '../core/Discovery'
 import { BackupQueue, BackupRow, TransferView } from '../core/Queue'
+import type { SyncMode } from '../core/Queue'
 import { AssetAlbum } from '../core/Asset'
 import { two } from '../core/Library'
 import { Feed } from './Feed'
@@ -8,6 +9,12 @@ import { Feed } from './Feed'
 struct HistoryList {
   queue?: BackupQueue
   @Prop @Watch('reload') count: number = 0
+  @Prop @Watch('reload') revision: number = 0
+  @Prop currentKey: string = ''
+  @Prop activity: string = ''
+  @Prop phase: string = ''
+  @State tasks: boolean = false
+  @State private filter: string = ''
   @State private query: string = ''
   @State private matches: number = 0
   private source: Feed<BackupRow> = new Feed<BackupRow>()
@@ -15,9 +22,27 @@ struct HistoryList {
   aboutToAppear(): void { this.reload() }
 
   reload(): void {
-    const rows = this.queue?.history(this.query) ?? []
+    const rows = this.tasks ? this.queue?.tasks(this.query, this.filter) ?? [] : this.queue?.history(this.query) ?? []
     this.matches = rows.length
     this.source.update(rows)
+  }
+
+  private status(row: BackupRow): string {
+    if (row.status === 'saved') return '已上传并校验'
+    if (row.status === 'skipped') return '群晖已有'
+    if (row.status === 'excluded') return '本次不备份'
+    if (row.status === 'failed') return '需重试'
+    if (row.key === this.currentKey && this.activity && this.phase !== 'paused') return this.activity
+    return this.phase === 'ready' ? '待确认' : '待备份'
+  }
+
+  @Builder
+  option(label: string, value: string) {
+    Text(label).textAlign(TextAlign.Center).layoutWeight(1).fontSize(13).height(34).maxLines(1)
+      .borderRadius(17).fontWeight(this.filter === value ? FontWeight.Bold : FontWeight.Normal)
+      .fontColor(this.filter === value ? $r('app.color.brand_on_accent') : $r('app.color.brand_text'))
+      .backgroundColor(this.filter === value ? $r('app.color.brand_accent') : $r('app.color.bg_chip'))
+      .onClick(() => { this.filter = value; this.reload() })
   }
 
   private checked(row: BackupRow): string {
@@ -29,30 +54,50 @@ struct HistoryList {
 
   build() {
     Column({ space: 12 }) {
-      TextInput({ text: this.query, placeholder: '按文件名查找备份记录' })
+      Row({ space: 4 }) {
+        ForEach(['当前任务', '已核验记录'], (label: string, index: number) => {
+          Text(label).height(40).textAlign(TextAlign.Center).layoutWeight(1).fontSize(15).borderRadius(18)
+            .fontWeight(FontWeight.Medium).fontColor($r('app.color.brand_text'))
+            .backgroundColor(this.tasks === (index === 0) ? $r('app.color.bg_surface') : Color.Transparent)
+            .onClick(() => { this.tasks = index === 0; this.filter = ''; this.reload() })
+        })
+      }.width('100%').padding(4).backgroundColor($r('app.color.bg_chip')).borderRadius(22)
+      TextInput({ text: this.query, placeholder: '按文件名查找' })
         .fontSize(15).height(44).backgroundColor($r('app.color.bg_input'))
         .fontColor($r('app.color.text_primary')).placeholderColor($r('app.color.text_muted'))
         .caretColor($r('app.color.brand_accent')).onChange((text: string) => {
           this.query = text
           this.reload()
         })
-      Text((this.query ? '匹配 ' + this.matches : '本机已备份 ' + this.count) + ' 项。记录显示校验时的结果。')
+      if (this.tasks) {
+        Row({ space: 5 }) {
+          this.option('全部', '')
+          this.option('待备份', 'pending')
+          this.option('完成', 'done')
+          this.option('失败', 'failed')
+          this.option('排除', 'excluded')
+        }.width('100%')
+      }
+      Text(this.tasks ? '当前列表 ' + this.matches + ' 项' :
+        (this.query ? '匹配 ' + this.matches : '已核验 ' + this.count) + ' 项。记录显示校验时的结果。')
         .fontSize(13).fontColor($r('app.color.text_muted')).width('100%')
       List({ space: 10 }) {
         LazyForEach(this.source, (row: BackupRow) => {
           ListItem() {
             Column({ space: 6 }) {
               Text(row.name).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary'))
-              Text(this.checked(row) + (row.moving ? '  ·  动态照片' : '') + (row.bytes ? '  ·  ' + sizeLabel(row.bytes) : ''))
+              Text(this.status(row) + (row.verifiedAt ? '  ·  ' + this.checked(row) : '') + (row.moving ? '  ·  动态照片' : '') + (row.bytes ? '  ·  ' + sizeLabel(row.bytes) : ''))
                 .fontSize(13).fontColor($r('app.color.brand_text'))
-              Text(row.targets.join('\n')).fontSize(12).lineHeight(18).fontColor($r('app.color.text_secondary'))
+              if (row.targets.length) {
+                Text(row.targets.join('\n')).fontSize(12).lineHeight(18).fontColor($r('app.color.text_secondary'))
+              }
             }.width('100%').alignItems(HorizontalAlign.Start).padding(15)
               .borderRadius(15).backgroundColor($r('app.color.bg_surface'))
           }
-        }, (row: BackupRow) => row.key + '-' + row.verifiedAt)
+        }, (row: BackupRow) => row.key + '-' + row.verifiedAt + row.status)
         if (!this.matches) {
           ListItem() {
-            Text(this.count ? '没有匹配的备份记录' : '照片或视频通过群晖校验后，会显示在这里。')
+            Text(this.tasks ? '没有符合条件的任务' : this.count ? '没有匹配的备份记录' : '照片或视频通过群晖校验后，会显示在这里。')
               .width('100%').textAlign(TextAlign.Center).padding(30).fontSize(14).fontColor($r('app.color.text_muted'))
           }
         }
@@ -74,6 +119,8 @@ export struct BackupPane {
   @State private page: number = 0
   @State private wide: boolean = false
   @State private choice: number = -1
+  @State private mode: SyncMode = 'all'
+  @State private tasks: boolean = false
   @State private videos: boolean = false
 
   private free(): boolean {
@@ -82,9 +129,10 @@ export struct BackupPane {
 
   private title(): string {
     switch (this.state.phase) {
+      case 'checking': return '核对群晖已有照片'
       case 'ready': return this.state.remaining ? '待备份  ·  ' + this.state.remaining + ' 项' : '所选文件均已备份'
       case 'running': return this.demo ? '正在演练' : '备份中'
-      case 'failed': return '有一项需要重试'
+      case 'failed': return this.state.itemFailed ? '有一项需要重试' : '核对未完成'
       case 'paused': return '已暂停'
       case 'done': return this.demo ? '演练完成' : '已完成检查'
       case 'picking': return '等待选择'
@@ -145,27 +193,62 @@ export struct BackupPane {
     }.layoutWeight(1)
   }
 
+  private canResume(): boolean {
+    return !!this.state.albumUri && this.state.albums[this.choice]?.uri === this.state.albumUri &&
+      this.videos === this.state.videos
+  }
+
+  private selectAlbum(index: number): void {
+    this.choice = index
+    this.mode = this.canResume() ? 'resume' : 'all'
+  }
+
+  @Builder
+  rule(value: SyncMode, title: string, detail: string) {
+    Row({ space: 10 }) {
+      Column({ space: 3 }) {
+        Text(title).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary'))
+        Text(detail).fontSize(13).lineHeight(18).fontColor($r('app.color.text_muted'))
+      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+      Radio({ value: value, group: 'sync-rule' }).checked(this.mode === value)
+        .onChange((on: boolean) => { if (on) this.mode = value })
+    }.width('100%').padding(12).borderRadius(14)
+      .backgroundColor(this.mode === value ? $r('app.color.bg_chip_active') : $r('app.color.bg_surface_soft'))
+      .onClick(() => { this.mode = value })
+  }
+
   @Builder
   albums() {
-    this.hint('开启后会先备份该相册的已有照片，之后回到映日时检查新增内容。照片附带的动态片段始终包含在内。')
-    this.hint('若系统低于 HarmonyOS 6.0.2，请选“全部照片与视频”或用户相册，或用手动选择。')
+    this.hint('只扫描你选定的相册。动态照片的主图和短片一起核对。')
+    this.hint('系统低于 HarmonyOS 6.0.2 时，请选“全部照片与视频”或自建相册。')
     ForEach(this.state.albums, (album: AssetAlbum, i: number) => {
       Row({space: 10}) {
         SymbolGlyph($r('sys.symbol.picture')).fontSize('21vp').fontColor([$r('app.color.brand_text')])
         Text(album.name).fontColor($r('app.color.text_primary')).layoutWeight(1).fontSize(15).maxLines(2)
         Text(album.count + ' 项').fontSize(12).fontColor($r('app.color.text_muted'))
         Radio({value: String(i), group: 'mobile-album'}).checked(this.choice === i)
-          .onChange((selected: boolean) => { if (selected) this.choice = i })
+          .onChange((selected: boolean) => { if (selected) this.selectAlbum(i) })
       }.width('100%').padding(10).borderRadius(13)
-        .backgroundColor(this.choice === i ? $r('app.color.bg_chip_active') : $r('app.color.bg_surface_soft')).onClick(() => { this.choice = i })
+        .backgroundColor(this.choice === i ? $r('app.color.bg_chip_active') : $r('app.color.bg_surface_soft')).onClick(() => this.selectAlbum(i))
     }, (a: AssetAlbum) => a.uri)
     Row() {
       Text('包含普通视频').fontSize(15).fontColor($r('app.color.text_secondary')).layoutWeight(1)
       Toggle({type: ToggleType.Switch, isOn: this.videos}).selectedColor($r('app.color.brand_accent'))
-        .onChange((v: boolean) => { this.videos = v })
+        .onChange((v: boolean) => {
+          this.videos = v
+          if (this.mode === 'resume' && !this.canResume()) this.mode = 'all'
+        })
     }.width('100%')
     if (this.choice >= 0 && this.choice < this.state.albums.length) {
-      this.primary(this.demo ? '模拟开启并备份' : '开启并备份所选相册', () => this.queue?.enable(this.choice, this.videos))
+      Text('备份方式').fontSize(17).fontWeight(FontWeight.Bold).fontColor($r('app.color.text_primary'))
+      if (this.canResume()) {
+        this.rule('resume', '继续上次任务', '沿用上次进度，继续处理未完成和新增的项目。')
+      }
+      this.rule('all', '扫描并备份全部', '核对个人空间的已有副本，只补传缺少的原件。适合首次使用或更换手机。')
+      this.rule('new', '只备份新增项目', '把当前项目排除在本次任务之外。之后只备份新增或修改的版本。')
+      this.primary(this.demo ? '开始模拟' : this.mode === 'new' ? '记录起点并开启' : '确认并开启备份',
+        () => this.queue?.enable(this.choice, this.videos, this.mode))
+
     }
     this.secondary('返回', () => this.queue?.cancel())
   }
@@ -226,7 +309,16 @@ export struct BackupPane {
         Text(this.state.historyCount + ' 项').fontSize(14).fontColor($r('app.color.brand_text'))
         SymbolGlyph($r('sys.symbol.chevron_right')).fontSize('14vp').fontColor([$r('app.color.brand_text')])
       }.width('100%').padding(13).borderRadius(14).backgroundColor($r('app.color.bg_surface_muted'))
-        .onClick(() => { this.showHistory = true })
+        .onClick(() => { this.tasks = false; this.showHistory = true })
+      if (this.state.taskCount > 0) {
+        Row({ space: 10 }) {
+          SymbolGlyph($r('sys.symbol.picture_on_square')).fontSize('20vp').fontColor([$r('app.color.brand_text')])
+          Text(this.state.prior ? '上次任务明细' : '任务明细').fontSize(15).fontColor($r('app.color.text_primary')).layoutWeight(1)
+          Text(this.state.taskCount + ' 项').fontSize(14).fontColor($r('app.color.brand_text'))
+          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize('14vp').fontColor([$r('app.color.brand_text')])
+        }.width('100%').padding(13).borderRadius(14).backgroundColor($r('app.color.bg_surface_muted'))
+          .onClick(() => { this.tasks = true; this.showHistory = true })
+      }
       if (this.demo) {
         Text('演示时不读取图库，也不上传文件').fontSize(13).lineHeight(20).fontColor($r('app.color.warn_text'))
           .padding(10).width('100%').backgroundColor($r('app.color.warn_bg')).borderRadius(11)
@@ -235,7 +327,8 @@ export struct BackupPane {
           Text(this.targetUser + '  ·  个人空间').fontSize(15).fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.text_primary')).width('100%')
           this.hint(this.targetHost)
-          this.hint('/home/Photos/MobileBackup/映日/年/月')
+          this.hint('核对范围    整个个人空间')
+          this.hint('新增位置    MobileBackup/映日/年/月')
         }.width('100%').padding(12).borderRadius(14).backgroundColor($r('app.color.bg_surface_soft'))
       }
       if (this.state.phase === 'albums') {
@@ -245,8 +338,8 @@ export struct BackupPane {
       } else {
         if (this.state.total && this.state.phase !== 'ready') {
           Row() {
-            this.stat('已校验', 0)
-            this.stat('已跳过', 1)
+            this.stat('已上传', 0)
+            this.stat('已有副本', 1)
             this.stat('需重试', 2)
             this.stat('已发现', 3)
           }.width('100%').padding({top: 14, bottom: 14}).borderRadius(14).backgroundColor($r('app.color.bg_surface_muted'))
@@ -256,6 +349,7 @@ export struct BackupPane {
             '预计 ' + sizeLabel(this.state.selectedBytes) + (this.state.unknownSize ? '，部分文件或动态片段大小待导出后核对' : '') :
             '文件大小待导出后核对')
         }
+        if (this.state.excluded > 0) { this.hint('本次排除 ' + this.state.excluded + ' 项，不计入已备份。') }
         if (this.state.current) {
           Text(this.state.current).fontSize(15).maxLines(2).textOverflow({overflow: TextOverflow.Ellipsis})
             .fontColor($r('app.color.text_secondary')).width('100%')
@@ -271,25 +365,26 @@ export struct BackupPane {
           Text(this.state.message).fontSize(14).lineHeight(21)
             .fontColor(this.state.failed ? $r('app.color.error_text') : $r('app.color.brand_text')).width('100%')
         }
-        if (this.state.rows.length > 0 && this.state.phase !== 'running') { this.receipt() }
-        if (this.state.phase === 'ready' && this.state.known > 0) {
-          this.secondary('重新核对所选原件', () => this.queue?.recheckSelection())
-        } else if (this.state.phase === 'ready' && !this.demo) {
-          this.hint('通过校验后会记入本机备份记录。重名时先核对内容，保留已有原件。')
+        if (this.state.rows.length > 0 && this.state.phase !== 'running' && this.state.phase !== 'checking') { this.receipt() }
+        if (this.state.phase === 'ready') {
+          this.secondary(this.state.known ? '重新核对所选原件' : '先核对群晖，不上传', () => this.queue?.inspect())
+          this.hint('可先核对个人空间里已有的照片。确认备份后只补传缺失项，保留已有原件。')
         }
         if (this.free()) {
           this.primary(this.demo ? '选择 3 项演示素材' : '从图库选择照片和视频', () => this.pick())
           if (!this.demo) { this.secondary('只选动态照片', () => this.pick(true)) }
+        } else if (this.state.phase === 'checking') {
+          this.secondary('停止核对', () => this.queue?.stopInspection())
         } else if (this.state.phase === 'running') {
           this.secondary('暂停', () => this.queue?.pause())
         } else {
           this.primary(this.state.phase === 'ready' ?
-            !this.state.remaining ? '完成' : this.demo ? '开始演练' : '确认备份 ' + this.state.remaining + ' 项' :
+            !this.state.remaining ? '完成' : this.demo ? '开始演练' : (this.state.inspected ? '确认补传 ' : '确认备份 ') + this.state.remaining + ' 项' :
             this.state.phase === 'failed' ? '重试并继续' : '继续', () => this.queue?.run())
-          if (this.state.phase === 'failed' && this.state.manual && this.state.remaining > 1) {
+          if (this.state.itemFailed && this.state.manual && this.state.remaining > 1) {
             this.secondary('仅重试这一项', () => this.queue?.run(true))
           }
-          if (this.state.phase === 'failed' && (this.state.remaining > 1 || !this.state.manual)) {
+          if (this.state.itemFailed && (this.state.remaining > 1 || !this.state.manual)) {
             this.secondary('跳过此项，继续其余文件', () => this.queue?.skipFailed())
           }
           if (this.state.phase !== 'ready' || this.state.remaining > 0) {
@@ -327,9 +422,15 @@ export struct BackupPane {
       if (this.state.automatic) {
         Text(this.state.albumName + (this.state.videos ? '  ·  照片和视频' : '  ·  照片和动态片段'))
           .fontColor($r('app.color.text_muted')).fontSize(13).width('100%')
+        this.hint(this.state.rule === 'new' ? '仅备份新增和修改的项目' :
+          this.state.rule === 'all' ? '正在重新核对整个相册' : '继续上次任务，自动检查新增内容')
         if (this.free()) {
           this.primary('检查新增内容', () => this.queue?.startAlbum())
-          this.secondary('重新核对整个相册', () => this.queue?.startAlbum(true))
+          this.secondary('更改备份方式或相册', () => {
+            this.choice = -1
+            this.videos = this.state.videos
+            this.queue?.chooseAlbum()
+          })
         }
         this.secondary('关闭自动备份', () => this.queue?.disable())
       } else {
@@ -345,7 +446,8 @@ export struct BackupPane {
       }
       if (this.state.last > 0) { Text('上次完成    ' + this.checkedAt()).fontColor($r('app.color.text_muted')).fontSize(13).width('100%') }
       Divider().color($r('app.color.divider'))
-      this.hint('只新增，不删除或覆盖。核对目标目录里的同名文件。相册其他目录已有的原片仍可能重复。')
+      this.hint('按文件名、拍摄时间和文件内容核对个人空间的副本。不会删除或覆盖原件。')
+      this.hint('群晖还在索引时，其他目录的副本可能暂时查不到。请等索引完成再核对。')
       if (!this.demo) {
         this.hint('需要 File Station 写入权限。备份时请保持应用在前台，等群晖完成索引后再查看。')
       }
@@ -354,7 +456,9 @@ export struct BackupPane {
 
   build() {
     if (this.showHistory) {
-      HistoryList({ queue: this.queue, count: this.state.historyCount })
+      HistoryList({ queue: this.queue, count: this.state.historyCount, tasks: this.tasks,
+        revision: this.state.revision, phase: this.state.phase, currentKey: this.state.currentKey,
+        activity: this.state.activity })
     } else {
       this.controls()
     }

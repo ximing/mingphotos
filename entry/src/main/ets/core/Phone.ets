@@ -147,6 +147,15 @@ export class Phone {
     throw new Error('照片已移除或临时授权已失效，请重新选择')
   }
 
+  async current(ref: AssetRef): Promise<string> {
+    this.check()
+    const asset = await this.one(ref.uri)
+    const now = describe(asset, ref.isMoving ? 1 : 0)
+    this.check()
+    return now.key === ref.key && now.name === ref.name && now.isMoving === ref.isMoving &&
+      now.stamp === ref.stamp && now.size === ref.size && !now.video ? now.uri : ''
+  }
+
   async pick(movingOnly: boolean = false): Promise<AssetRef[]> {
     this.check()
     const options = new ph.PhotoSelectOptions()

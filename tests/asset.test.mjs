@@ -317,6 +317,12 @@ test('picker to queue to NAS transfer: verifies both live resources, cleans stag
   const files=new Map()
   let current='', writes=0, snapshot
   const wire={
+    async post(url,headers,body){
+      const p=Object.fromEntries(new URLSearchParams(body))
+      assert.equal(p.api,'SYNO.Foto.Browse.Item')
+      assert.equal(p.method,'list_with_filter')
+      return {success:true,data:{list:[]}}
+    },
     async stationPost(headers,body){
       if(typeof body!=='string'){
         const fields=body.fields
@@ -340,7 +346,8 @@ test('picker to queue to NAS transfer: verifies both live resources, cleans stag
       return {success:true,data:{finished:true,md5}}
     }
   }
-  const client={demo:false,wire,api:{headers:()=>({})}}
+  const {LocalPhotos}=await import('../entry/src/main/ets/core/Sync.ts')
+  const client={demo:false,wire,local:new LocalPhotos(),api:{headers:()=>({}),mediaEndpoint:()=>'https://example.test/webapi/entry.cgi'}}
   const queue=backupFor(state.ctx,client,'my-account',s=>snapshot=s)
   await queue.chooseAlbum()
   assert.equal(state.requests,0)
@@ -397,4 +404,68 @@ test('picker to queue to NAS transfer: verifies both live resources, cleans stag
   assert.equal(state.requests,1)
   assert.equal(snapshot.phase,'idle')
   next.close()
+})
+
+test('a new handset can match a personal photo from another folder without upload, then display only its granted local revision', async t=>{
+  const {assets,root,stage}=setup(t)
+  const asset=assets[2]
+  state.ctx.filesDir=root
+  state.picked={photoUris:[asset.uri],movingPhotoBadgeStates:[0]}
+  const {LocalPhotos}=await import('../entry/src/main/ets/core/Sync.ts')
+  const {frameFrom}=await import('../entry/src/main/ets/core/Library.ts')
+  const photo={id:12,filename:asset.displayName,folder_id:91,time:asset.taken,filesize:asset.size,type:'photo',
+    additional:{thumbnail:{cache_key:'preview'}}}
+  const remote='/home/Photos/Old Camera/'+photo.filename
+  const calls=[]
+  const wire={
+    async post(url,headers,body) {
+      const p=Object.fromEntries(new URLSearchParams(body))
+      if(p.api==='SYNO.Foto.Browse.Folder'){
+        assert.equal(p.id,'91')
+        return {success:true,data:{folder:{id:91,name:'/Old Camera'}}}
+      }
+      assert.equal(p.api,'SYNO.Foto.Browse.Item')
+      assert.equal(p.method,'list_with_filter')
+      assert.ok(JSON.parse(p.time).some(r=>r.start_time<=photo.time && r.end_time>=photo.time))
+      if(p.version==='7')return {success:false,error:{code:104}}
+      assert.equal(p.version,'2')
+      return {success:true,data:{list:p.offset==='0'?[photo]:[]}}
+    },
+    async stationPost(headers,body) {
+      assert.equal(typeof body,'string','no multipart upload')
+      const p=Object.fromEntries(new URLSearchParams(body))
+      calls.push(p.method)
+      if(p.method==='getinfo'){
+        assert.deepEqual(JSON.parse(p.path),[remote])
+        return {success:true,data:{files:[{path:remote,isdir:false,additional:{size:asset.size}}]}}
+      }
+      if(p.method==='start'){
+        assert.equal(JSON.parse(p.file_path),remote)
+        return {success:true,data:{taskid:'sample'}}
+      }
+      assert.equal(p.method,'status')
+      return {success:true,data:{finished:true,md5:createHash('md5').update(asset.bytes).digest('hex')}}
+    }
+  }
+  const client={demo:false,wire,local:new LocalPhotos(),api:{headers:()=>({}),mediaEndpoint:()=>'https://example.test/webapi/entry.cgi'}}
+  let snapshot
+  const q=backupFor(state.ctx,client,'isolated',s=>snapshot=s)
+  t.after(()=>q.close())
+  await q.pick()
+  await q.inspect()
+  assert.equal(snapshot.known,1,snapshot.message)
+  assert.equal(snapshot.remaining,0)
+  assert.equal(snapshot.phase,'ready')
+  await q.run()
+  assert.equal(snapshot.saved,0)
+  assert.equal(snapshot.phase,'done')
+  assert.deepEqual(q.history()[0].targets,[remote])
+  assert.deepEqual(fs.readdirSync(stage),[])
+  assert.doesNotMatch(fs.readFileSync(path.join(root,'mobile-history.jsonl'),'utf8'),/file:|backup-stage|picker:|export-/)
+  assert.equal(await client.local.original(frameFrom(photo,false)),asset.uri)
+  assert.equal(await client.local.original(frameFrom(photo,true)),'')
+  asset.modified++
+  assert.equal(await client.local.original(frameFrom(photo,false)),'')
+  assert.deepEqual(calls,['getinfo','start','status'])
+  assert.equal(state.requests,0)
 })

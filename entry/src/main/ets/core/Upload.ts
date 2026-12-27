@@ -145,6 +145,27 @@ async function matches(station: Station, file: RemoteFile, size: number): Promis
   return values[0].toLowerCase() === values[1]
 }
 
+// Read-only verification for an indexed candidate outside our upload tree.
+// No arbitrary path ever reaches the upload call below.
+export async function existingCopy(station: Station, remote: string, size: number): Promise<boolean> {
+  if (!remote.startsWith('/home/Photos/') || /[\\\x00-\x1f\x7f]/.test(remote) ||
+    remote.split('/').slice(3).some((part: string) => !part || part === '..' || part === '.') ||
+    !Number.isSafeInteger(size) || size <= 0) throw new Error('无效的个人空间文件')
+  const file = await stat(station, remote)
+  return !!file && await matches(station, file, size)
+}
+
+// A preview must not call storeOriginal, even for a file that was present
+// a moment ago. Verify deterministic filenames without invoking send().
+export async function previousOriginal(station: Station, name: string, size: number, takenMs: number,
+  digest: string, pairKey: string): Promise<string> {
+  for (const candidate of targetNames(name, digest, pairKey)) {
+    const path = backupFolder(takenMs) + '/' + candidate
+    if (await existingCopy(station, path, size)) return path
+  }
+  return ''
+}
+
 export async function storeOriginal(station: Station, name: string, size: number, takenMs: number,
   digest: string, pairKey: string = ''): Promise<UploadResult> {
   if (!Number.isSafeInteger(size) || size <= 0) throw new Error('原件为空或大小异常')

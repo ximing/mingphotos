@@ -6,8 +6,11 @@ import { connection } from '@kit.NetworkKit'
 import { Phone } from './Phone'
 import { Library, saveFile, discard } from './Media'
 import type { AssetAlbum, AssetFile, AssetRef } from './Asset'
-import { uploadOriginal } from './NasBackup'
-import type { BackupPort, BackupHistory, BackupRow } from './Queue'
+import { PersonalPhotos } from './Personal'
+import { SpaceIndex } from './Sync'
+import type { VerifiedCopy } from './Sync'
+import { compareExport, compareReceipt, previousBackup, uploadOriginal } from './NasBackup'
+import type { BackupPort, BackupHistory, BackupRow, Reconciler } from './Queue'
 import { BackupConfig, BackupQueue, forOwner, TransferView } from './Queue'
 import { recordDiag } from './Diag'
 
@@ -97,7 +100,42 @@ class FileHistory implements BackupHistory {
   }
 }
 
+class PersonalSync implements Reconciler {
+  private index: SpaceIndex
+  private library: Library
+
+  constructor(library: Library, phone: Phone) {
+    if (!library.api || !library.wire) throw new Error('请先连接群晖')
+    const source = new PersonalPhotos(library.api, library.wire)
+    this.library = library
+    this.index = new SpaceIndex(source)
+    library.local.read = (item: AssetRef) => phone.current(item)
+    library.local.folder = (id: number) => source.folder(id)
+    library.local.verify = (path: string, size: number, sum: string) => compareReceipt(library, path, size, sum)
+  }
+
+  scan(items: AssetRef[], proceed: (count: number) => boolean): Promise<boolean> {
+    return this.index.scan(items, proceed)
+  }
+
+  async find(item: AssetRef, files: AssetFile[], preview: boolean = false): Promise<VerifiedCopy | undefined> {
+    const copy = await this.index.find(item, files, (file: AssetFile, path: string) =>
+      compareExport(this.library, file, path))
+    if (copy || !preview) return copy
+    return previousBackup(this.library, item.stamp, files)
+  }
+
+  remember(item: AssetRef, copy: VerifiedCopy): void {
+    this.library.local.remember(item, copy)
+  }
+
+  forget(item: AssetRef, path: string): void {
+    this.library.local.forget(item, path)
+  }
+}
+
 class Handset implements BackupPort {
+  sync: Reconciler
   history: BackupHistory
   private phone: Phone
   private library: Library
@@ -105,6 +143,7 @@ class Handset implements BackupPort {
   constructor(ctx: common.UIAbilityContext, library: Library, owner: string) {
     this.history = new FileHistory(ctx.filesDir, owner)
     this.phone = new Phone(ctx)
+    this.sync = new PersonalSync(library, this.phone)
     this.library = library
     this.file = ctx.filesDir + '/mobile-backup.json'
   }
@@ -138,7 +177,7 @@ class Handset implements BackupPort {
 
   async prepare(ref: AssetRef): Promise<AssetFile[]> { return this.phone.prepare(ref) }
   release(files: AssetFile[]): void { this.phone.release(files) }
-  close(): void { this.phone.close() }
+  close(): void { this.library.local.clear(); this.phone.close() }
 
   wireless(): boolean {
     try {
@@ -164,11 +203,13 @@ class Handset implements BackupPort {
   }
 
   async send(f: AssetFile, stamp: number, pair: string, progress: (sent: number) => void,
-    verified?: (path: string) => void): Promise<boolean> {
+    verified?: (path: string, checksum?: string) => void): Promise<boolean> {
     try {
-      const result = await uploadOriginal(this.library, f.path, f.name, f.size, stamp * 1000, progress, f.hash, pair)
+      let checksum = ''
+      const result = await uploadOriginal(this.library, f.path, f.name, f.size, stamp * 1000, progress, f.hash, pair,
+        (value: string) => { checksum = value })
       if (!result.verified) throw new Error('远端文件尚未通过校验，请重试')
-      if (verified) verified(result.remote)
+      if (verified) verified(result.remote, checksum)
       return result.skipped
     } catch (err) {
       recordDiag('Backup', 'send', errCode(err as BusinessError))
@@ -178,7 +219,20 @@ class Handset implements BackupPort {
 }
 
 // No Phone instance, picker, Wi-Fi check, file I/O or network calls in the practice flow.
+class PracticeSync implements Reconciler {
+  async scan(items: AssetRef[], proceed: (count: number) => boolean): Promise<boolean> {
+    return proceed(items.length)
+  }
+  async find(item: AssetRef, files: AssetFile[], preview: boolean = false): Promise<VerifiedCopy | undefined> {
+    if (item.key !== 'three') return undefined
+    return {targets: ['/home/Photos/演示相册/' + item.name], checksum: '0'.repeat(32), version: ''}
+  }
+  remember(item: AssetRef, copy: VerifiedCopy): void {}
+  forget(item: AssetRef, path: string): void {}
+}
+
 class Practice implements BackupPort {
+  sync: Reconciler = new PracticeSync()
   async pick(moving: boolean): Promise<AssetRef[]> {
     const samples: AssetRef[] = [
       {uri: '', key: 'one', name: '青川.jpg', stamp: 1, isMoving: false, video: false},
