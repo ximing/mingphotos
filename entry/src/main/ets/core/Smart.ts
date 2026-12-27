@@ -118,8 +118,9 @@ export class SmartAlbums {
     let reply = await wire.post(api.mediaEndpoint(), api.headers(), form(args))
     // Only retry the same scoped request. In particular, never turn an
     // unsupported people/tag filter into a plain item listing.
-    if (!reply.success && reply.error?.code === 104 && kind === 'recent') {
-      args['version'] = '1'
+    const personItems = kind === 'people' && !!args['person_id']
+    if (!reply.success && reply.error?.code === 104 && (kind === 'recent' || personItems)) {
+      args['version'] = personItems ? '2' : '1'
       reply = await wire.post(api.mediaEndpoint(), api.headers(), form(args))
     }
     if (!reply.success) {
@@ -205,15 +206,22 @@ export class SmartAlbums {
       if (view.kind === 'places') {
         // Geocoding.list returns place IDs, distinct from the search tree IDs.
         args['geocoding_id'] = String(id)
-      } else if (view.kind === 'people' || view.kind === 'tags') {
-        const filter = view.kind === 'people' ? 'person' : 'general_tag'
+      } else if (view.kind === 'people') {
+        // A single person is a collection. Its key is the Browse.Person ID,
+        // not the face used for the portrait or a search filter array.
+        args['version'] = '7'
+        args['person_id'] = String(id)
+      } else if (view.kind === 'tags') {
         args['method'] = 'list_with_filter'
-        args[filter] = JSON.stringify([id])
-        args[filter + '_policy'] = '"or"'
+        args['general_tag'] = JSON.stringify([id])
+        args['general_tag_policy'] = '"or"'
       } else throw new Error('无效的分类')
     }
     if (!this.api) return demoItems(view, offset)
     const rows = await this.rows(args, view.kind)
+    if (view.kind === 'people' && offset === 0 && !rows.length && (view.group?.count ?? 0) > 0) {
+      throw new Error('群晖显示此人物有照片，但没有返回内容。请重新载入或返回刷新人物列表。')
+    }
     const page = new Batch()
     page.count = rows.length
     page.more = page.count >= limit

@@ -554,7 +554,7 @@ test('people ignore hidden and malformed groups, keep paging by raw count, and u
 test('group details only request the selected person, place or tag, with the original space and back path',async()=>{
   for (const team of [false,true]) {
     const prefix = team ? 'SYNO.FotoTeam.Browse.' : 'SYNO.Foto.Browse.'
-    for (const [kind,api,field] of [['people','Person','person'],['places','Geocoding','geocoding_id'],['tags','GeneralTag','general_tag']]) {
+    for (const [kind,api,field] of [['people','Person','person_id'],['places','Geocoding','geocoding_id'],['tags','GeneralTag','general_tag']]) {
       const place = {country:'中国',first_level:'山东',second_level:'青岛'}
       const data = {id:15,item_count:2,...(kind==='places'?place:{name:'演示'})}
       const {smart,seen} = await smartMock(get({list:[data]}),get({list:[row(12),row(18)]}))
@@ -573,9 +573,9 @@ test('group details only request the selected person, place or tag, with the ori
       assert.equal(items.frames[0].team,team)
       assert.equal(seen[1].api,prefix+'Item')
       assert.equal(seen[1].offset,'72')
-      assert.equal(seen[1].method,kind==='places'?'list':'list_with_filter')
-      assert.equal(seen[1][field],kind==='places'?'15':'[15]')
-      if(kind!=='places') assert.equal(seen[1][field+'_policy'],'"or"')
+      assert.equal(seen[1].method,kind==='tags'?'list_with_filter':'list')
+      assert.equal(seen[1][field],kind==='tags'?'[15]':'15')
+      if(kind==='tags') assert.equal(seen[1][field+'_policy'],'"or"')
     }
   }
 })
@@ -645,7 +645,7 @@ test('person cover is a face, with a separate photo cache and the original group
   assert.deepEqual(requests,[['SYNO.Foto.Thumbnail','21','face','same','sm'],
     ['SYNO.Foto.Thumbnail','21','unit','same','sm']])
   respond=req=>{
-    assert.equal(new URLSearchParams(req.content).get('person'),'[115]')
+    assert.equal(new URLSearchParams(req.content).get('person_id'),'115')
     return {statusCode:200,toJSON:()=>get({list:[]})}
   }
   await app.smart.items(new SmartView('people',false,group),0)
@@ -709,4 +709,36 @@ test('demo tiles use four distinct bundled pictures each and demo portraits only
     assert.equal(new Set(tile.map(f=>f.key())).size,4)
     assert.ok(tile.every(f=>f.sample && f.portrait===(kind==='people')))
   }
+})
+
+test('a person uses the direct collection on every page, including a version retry with the identical scope',async()=>{
+  const page = get({list:Array.from({length:PAGE_SIZE},(_,i)=>row(i+1))})
+  const {smart,seen} = await smartMock(fail(104),page,get({list:[]}))
+  const view = new SmartView('people',true,{id:17,count:PAGE_SIZE,cover:{id:42}})
+  const first = await smart.items(view,0)
+  assert.equal(first.more,true)
+  assert.equal(first.frames.length,PAGE_SIZE)
+  assert.equal(first.frames[0].team,true)
+  const last = await smart.items(view,first.count)
+  assert.equal(last.more,false)
+  assert.deepEqual(seen.map(q=>[q.version,q.offset]),[['7','0'],['2','0'],['7',String(PAGE_SIZE)]])
+  for(const q of seen) {
+    assert.equal(q.api,'SYNO.FotoTeam.Browse.Item')
+    assert.equal(q.method,'list')
+    assert.equal(q.person_id,'17')
+    assert.equal(q.person,undefined)
+    assert.equal(q.person_policy,undefined)
+  }
+})
+
+test('an unexpectedly empty first page for a known person is retryable and never widens the request',async()=>{
+  const {smart,seen} = await smartMock(get({list:[]}),get({list:[row(77)]}),fail(105),get({list:[]}))
+  const person = new SmartView('people',false,{id:51,count:2})
+  await assert.rejects(()=>smart.items(person,0),/重新载入/)
+  assert.equal((await smart.items(person,0)).frames[0].id,77)
+  await assert.rejects(()=>smart.items(person,0),/权限/)
+  const empty=await smart.items(new SmartView('people',false,{id:52,count:0}),0)
+  assert.equal(empty.count,0)
+  assert.deepEqual(seen.map(q=>q.person_id),['51','51','51','52'])
+  assert.ok(seen.every(q=>q.api==='SYNO.Foto.Browse.Item' && q.method==='list'))
 })
