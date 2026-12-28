@@ -50,11 +50,17 @@ test('only the device log adapter can add a non-overwriting record in the person
   const file = 'core/RecordFiles.ets'
   for (const [before, after] of [
     ["'overwrite': 'false'", "'overwrite': 'true'"], ["'path': path", "'path': remote"],
-    ['const path = folder(id)', "const path = '/photo'"], ['!validDevice(id)', 'false'],
-    ['!validPart(name) ||', 'false ||'], ["recordRoot + '/' + id", 'id'],
+    ['const path = folder(directory)', "const path = '/photo'"], ['!legacyDevice(directory)', 'false'],
+    ['!validPart(name) ||', 'false ||'], ["recordRoot + '/' + directory", 'directory'],
     ['const reply = await station.send', "fields.path = '/photo'; const reply = await station.send"]
   ]) assert.throws(() => checkSource(file, source(file).replace(before, after)), /覆盖|上传/, after)
   const config = 'core/Recovery.ts'
+  for (const [before, after] of [
+    ["force_parent: 'false'", "force_parent: 'true'"], ["directory ? recordRoot : '/home'", "'/photo'"],
+    ["directory || 'zhencang'", "directory || 'Photos'"], ["directory && !readableFolder(directory)", "false"]
+  ]) assert.throws(() => checkSource(file, source(file).replace(before, after)), /目录/)
+  assert.throws(() => checkSource('core/New.ets', "api: 'SYNO.FileStation.CreateFolder'"), /NAS/)
+  assert.throws(() => checkSource(file, source(file) + "\nconst r = {api:'SYNO.FileStation.CreateFolder',method:'create'}"), /NAS/)
   assert.throws(() => checkSource(config, source(config).replace('/home/zhencang', '/photo')), /目录/)
   assert.throws(() => checkSource('core/New.ets', "api: 'SYNO.FileStation.Download'"), /NAS/)
 })

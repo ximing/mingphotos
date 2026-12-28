@@ -9,6 +9,7 @@ export interface RevisionPrint {
 
 export interface DeviceLog {
   id: string
+  folder?: string
   enabled: boolean
   updated: number
   count: number
@@ -16,6 +17,7 @@ export interface DeviceLog {
 }
 
 export interface SavedDevice {
+  // The selected child of recordRoot, never a supplied full path.
   id: string
   label: string
   updated: number
@@ -23,6 +25,7 @@ export interface SavedDevice {
 
 export interface SavedBinding {
   id: string
+  folder?: string
   enabled: boolean
   synced: boolean
 }
@@ -35,12 +38,12 @@ export interface BindingStore {
 
 export interface Ledger {
   deviceLog(): DeviceLog
-  bindLog(id: string, enabled: boolean): void
+  bindLog(id: string, enabled: boolean, folder?: string): void
   unsent(limit: number): RevisionPrint[]
   sent(count: number, updated: number): void
   stagePrints(rows: RevisionPrint[]): void
   discardPrints(): void
-  acceptPrints(id: string, updated: number): void
+  acceptPrints(id: string, updated: number, folder?: string): void
   hasPrint(body: string): boolean
   hasOldPrints(): boolean
   savePrint(rev: string, body: string): void
@@ -48,10 +51,11 @@ export interface Ledger {
 
 export interface RecordFiles {
   newId(): string
+  reserve(active: () => boolean): Promise<string>
   devices(active: () => boolean): Promise<SavedDevice[]>
-  parts(id: string, active: () => boolean, allowEmpty?: boolean): Promise<string[]>
-  put(id: string, bytes: Uint8Array, time: number): Promise<void>
-  read(id: string, part: string): Promise<Uint8Array>
+  parts(folder: string, active: () => boolean, allowEmpty?: boolean): Promise<string[]>
+  put(folder: string, bytes: Uint8Array, time: number): Promise<void>
+  read(folder: string, part: string): Promise<Uint8Array>
   legacyDigest(file: AssetFile): Promise<string>
 }
 
@@ -61,12 +65,37 @@ const header = 22
 const recordMagic: number[] = [90, 67, 48, 49] // ZC01
 export const maxRecordBytes = header + recordsPerFile * 97
 
+// Before readable names, the entire directory name was stored as the ID.
+// Keep those paths and their 16-byte ZC01 headers unchanged on upgrade.
+export function legacyDevice(id: string): boolean {
+  return typeof id === 'string' && /^zc-[A-Za-z0-9_]{1,32}-[0-9a-f]{32}$/.test(id)
+}
+
 export function validDevice(id: string): boolean {
-  return /^zc-[A-Za-z0-9_]{1,32}-[0-9a-f]{32}$/.test(id)
+  return typeof id === 'string' && (legacyDevice(id) || /^[0-9a-f]{32}$/.test(id))
+}
+
+export function modelName(model: string): string {
+  const name = model.replace(/[^a-zA-Z0-9+\u4e00-\u9fff-]+/g, ' ').trim().slice(0, 56).trim()
+    .replace(/^[+-]+/, '').trim()
+  return readableFolder(name) ? name : 'HarmonyOS'
+}
+
+export function readableFolder(name: string): boolean {
+  return typeof name === 'string' && !/(^|-)[0-9a-f]{32}$/i.test(name) &&
+    /^[a-zA-Z0-9\u4e00-\u9fff][a-zA-Z0-9+ \u4e00-\u9fff-]{0,55}(?: \((?:[2-9]|[1-9][0-9]{1,4})\))?$/.test(name) &&
+    name.trim() === name && !name.includes('  ')
+}
+
+export function validLocation(id: string, folder: string | undefined, synced: boolean): boolean {
+  if (!validDevice(id)) return false
+  if (legacyDevice(id)) return folder === undefined
+  return folder === undefined ? !synced : readableFolder(folder)
 }
 
 export function deviceLabel(id: string): string {
-  return validDevice(id) ? id.slice(3, -33).replace(/_/g, ' ') + ' · ' + id.slice(-8) : ''
+  if (legacyDevice(id)) return id.slice(3, -33).replace(/_/g, ' ') + ' · ' + id.slice(-8)
+  return readableFolder(id) ? id : ''
 }
 
 export function validPart(name: string): boolean {
@@ -157,7 +186,7 @@ export class Recovery {
     try {
       this.retained = await this.binding.read()
     } catch (_) {
-      this.bindingWarning = '暂时无法读取接续编号。重装后可手动找回，或重新打开帧藏再试。'
+      this.bindingWarning = '暂时无法读取接续设置。重装后可手动找回，或重新打开帧藏再试。'
       return
     }
     if (this.log.id) {
@@ -174,14 +203,16 @@ export class Recovery {
   async rememberBinding(): Promise<void> {
     if (!this.binding || !this.log.id) return
     const current: SavedBinding = { id:this.log.id, enabled:this.log.enabled, synced:this.log.updated > 0 }
+    if (this.log.folder !== undefined) current.folder = this.log.folder
     const prior = this.retained
-    if (prior && prior.id === current.id && prior.enabled === current.enabled && prior.synced === current.synced) return
+    if (prior && prior.id === current.id && prior.folder === current.folder &&
+      prior.enabled === current.enabled && prior.synced === current.synced) return
     try {
       await this.binding.write(current)
       this.retained = current
       this.bindingWarning = ''
     } catch (_) {
-      this.bindingWarning = '系统未保存接续编号。重装后请手动找回旧设备记录。'
+      this.bindingWarning = '系统未保存接续设置。重装后请手动找回旧设备记录。'
       if (!current.enabled && prior?.enabled) {
         try {
           await this.binding.clear()
@@ -207,7 +238,11 @@ export class Recovery {
     this.old = this.local.hasOldPrints()
   }
 
-  label(): string { return deviceLabel(this.log.id || this.waiting?.id || '') }
+  label(): string {
+    const current = this.waiting ?? this.log
+    if (!current.id) return ''
+    return deviceLabel(current.folder ?? current.id) || '本机 · 等待首次同步'
+  }
 
   fingerprint(files: AssetFile[], moving: boolean): string { return contentPrint(files, moving) }
 
@@ -236,14 +271,14 @@ export class Recovery {
     const found = await this.files.devices(active)
     this.check(active)
     this.choices = found
-    this.notice = found.length ? '请核对机型、编号和更新时间，再选择要接续的设备。' : '没有找到设备记录，可为本机新建。'
+    this.notice = found.length ? '请核对目录名和更新时间，再选择要接续的设备。' : '没有找到设备记录，可为本机新建。'
   }
 
   enable(value: boolean): void {
     if (this.waiting || (!value && !this.log.id)) return
     const id = this.log.id || this.files.newId()
-    if (!validDevice(id)) throw invalid()
-    this.local.bindLog(id, value)
+    if (!validLocation(id, this.log.folder, this.log.updated > 0)) throw invalid()
+    this.local.bindLog(id, value, this.log.folder)
     this.log = this.local.deviceLog()
     this.choices = []
     this.notice = value ? '已开启。有新记录时会在备份结束后保存。' : '已暂停保存，群晖上的记录会保留。'
@@ -251,14 +286,27 @@ export class Recovery {
 
   async flush(active: () => boolean): Promise<void> {
     if (!this.log.enabled) return
-    if (!validDevice(this.log.id)) throw invalid()
+    const id = this.log.id
+    if (!validLocation(id, this.log.folder, this.log.updated > 0)) throw invalid()
+    let directory = legacyDevice(id) ? id : this.log.folder
     let saved = 0
     while (true) {
       const rows = this.local.unsent(recordsPerFile)
       if (!rows.length) break
       this.check(active)
+      const bytes = encodePrints(id, rows)
+      if (!directory) {
+        // Claim a fresh directory once, only when the first batch is ready.
+        directory = await this.files.reserve(active)
+        this.check(active)
+        if (!readableFolder(directory)) throw invalid()
+        this.local.bindLog(id, true, directory)
+        this.refresh()
+        await this.rememberBinding()
+        this.check(active)
+      }
       const time = Date.now()
-      await this.files.put(this.log.id, encodePrints(this.log.id, rows), time)
+      await this.files.put(directory, bytes, time)
       this.check(active)
       this.local.sent(rows.length, time)
       saved += rows.length
@@ -272,28 +320,41 @@ export class Recovery {
   async restore(id: string, active: () => boolean): Promise<void> {
     const choice = this.choices.find((entry: SavedDevice) => entry.id === id)
     if (!choice || this.waiting) throw invalid()
-    await this.importDevice(id, false, active)
+    await this.importDevice(choice.id, active)
   }
 
   async resumeBinding(active: () => boolean): Promise<void> {
     const retained = this.waiting
     if (!retained) return
-    await this.importDevice(retained.id, !retained.synced, active)
+    if (!validLocation(retained.id, retained.folder, retained.synced)) throw invalid()
+    if (!legacyDevice(retained.id) && !retained.folder) {
+      // Never had any data to upload. There is no directory to look up.
+      this.check(active)
+      this.local.bindLog(retained.id, true)
+      this.refresh()
+      this.waiting = undefined
+      this.notice = '已恢复保存设置，完成首次备份后会建立记录目录。'
+      return
+    }
+    await this.importDevice(retained.folder ?? retained.id, active, retained)
   }
 
-  private async importDevice(id: string, allowEmpty: boolean, active: () => boolean): Promise<void> {
-    if (!validDevice(id) || this.log.id) throw invalid()
+  private async importDevice(directory: string, active: () => boolean, retained?: SavedBinding): Promise<void> {
+    const legacy = legacyDevice(directory)
+    if ((!legacy && !readableFolder(directory)) || this.log.id) throw invalid()
+    const folder = legacy ? undefined : directory
+    let id = retained?.id ?? (legacy ? directory : '')
+    const allowEmpty = !!retained && !retained.synced
     this.check(active)
-    // The retained (or explicitly selected) full identifier is the sole
-    // candidate. Never enumerate the account's other devices on startup.
-    const parts = await this.files.parts(id, active, allowEmpty)
+    // Read only the retained or explicitly selected directory.
+    const parts = await this.files.parts(directory, active, legacy && allowEmpty)
     this.check(active)
     if (!parts.length) {
       if (!allowEmpty) throw invalid()
-      this.local.bindLog(id, true)
+      this.local.bindLog(id, true, folder)
       this.refresh()
       this.waiting = undefined
-      this.notice = '已沿用原设备编号，完成首次备份后会保存记录。'
+      this.notice = '已沿用原记录目录，完成首次备份后会保存记录。'
       return
     }
     let updated = 0
@@ -305,11 +366,14 @@ export class Recovery {
     try {
       for (const part of parts) {
         this.check(active)
-        const bytes = await this.files.read(id, part)
+        const bytes = await this.files.read(directory, part)
         this.check(active)
+        // Manual recovery has no local binding. Only the first selected
+        // part may supply the ID. Every part must pass the same check.
+        if (!id && bytes.length >= header) id = hexAt(bytes, 4, 16)
         this.local.stagePrints(decodePrints(id, bytes))
       }
-      this.local.acceptPrints(id, updated)
+      this.local.acceptPrints(id, updated, folder)
     } catch (err) {
       if (active()) this.local.discardPrints()
       throw err as Error

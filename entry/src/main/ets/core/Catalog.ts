@@ -42,6 +42,19 @@ function storedKey(key: string): SqlArg {
   return /^[a-f0-9]{64}$/.test(key) ? binary(key) : key
 }
 
+// Use the existing TEXT column so the path and identity commit together.
+// Legacy rows contain just the original device directory.
+interface LogLocation {
+  id: string
+  folder?: string
+}
+
+function storeLocation(id: string, folder?: string): string {
+  if (folder === undefined) return id
+  const value: LogLocation = { id: id, folder: folder }
+  return JSON.stringify(value)
+}
+
 function placeholders(count: number): string {
   return '?,'.repeat(count).slice(0, -1)
 }
@@ -288,11 +301,19 @@ export class BackupCatalog implements BackupHistory, HistoryIndex, CandidateStor
     }
     const count = Number(this.db.rows('SELECT COUNT(*) FROM prints', [])[0][0])
     const pending = !!this.db.rows('SELECT 1 FROM prints WHERE dirty=1 LIMIT 1', [])[0]
-    return {id: state?.[0] ?? '', enabled: state?.[1] === '1', updated: Number(state?.[2] ?? '0'), count: count, pending:pending}
+    const raw = state?.[0] ?? ''
+    const log: DeviceLog = {id: raw, enabled: state?.[1] === '1', updated: Number(state?.[2] ?? '0'), count: count, pending:pending}
+    if (raw.startsWith('{')) {
+      const location = JSON.parse(raw) as LogLocation
+      if (!location.id || !location.folder) throw new Error('本机去重记录目录不完整')
+      log.id = location.id
+      log.folder = location.folder
+    }
+    return log
   }
 
-  bindLog(id: string, enabled: boolean): void {
-    this.db.run('UPDATE log_settings SET device=?,enabled=? WHERE id=1', [id, enabled ? 1 : 0])
+  bindLog(id: string, enabled: boolean, folder?: string): void {
+    this.db.run('UPDATE log_settings SET device=?,enabled=? WHERE id=1', [storeLocation(id, folder), enabled ? 1 : 0])
   }
 
   savePrint(rev: string, body: string): void {
@@ -352,7 +373,7 @@ export class BackupCatalog implements BackupHistory, HistoryIndex, CandidateStor
     }
   }
 
-  acceptPrints(id: string, updated: number): void {
+  acceptPrints(id: string, updated: number, folder?: string): void {
     this.db.begin()
     try {
       // Prefer a complete fingerprint over an older version-only entry.
@@ -360,7 +381,7 @@ export class BackupCatalog implements BackupHistory, HistoryIndex, CandidateStor
       this.db.run('INSERT INTO prints (rev,body,dirty) SELECT rev,body,0 FROM incoming_prints WHERE true ' +
         'ON CONFLICT(rev) DO UPDATE SET body=excluded.body,dirty=0 WHERE prints.body IS excluded.body OR ' +
         'coalesce(length(excluded.body),0)>coalesce(length(prints.body),0)', [])
-      this.db.run('UPDATE log_settings SET device=?,enabled=1,updated=? WHERE id=1', [id,updated])
+      this.db.run('UPDATE log_settings SET device=?,enabled=1,updated=? WHERE id=1', [storeLocation(id, folder),updated])
       this.discardPrints()
       this.db.commit()
     } catch (err) {

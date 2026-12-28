@@ -1,4 +1,5 @@
 import { BACKUP_ROOT } from '../core/Upload'
+import { recordRoot } from '../core/Recovery'
 import { sizeLabel } from '../core/Discovery'
 import { BackupQueue, BackupRow, TransferView } from '../core/Queue'
 import type { SavedDevice } from '../core/Recovery'
@@ -475,10 +476,14 @@ export struct BackupPane {
         .fontColor($r('app.color.brand_text')).fontSize(13)
     }.width('100%')
     if (this.state.logName) {
-      this.hint(() => this.state.logWaiting ? this.state.logName : this.state.logName + '  ·  本机 ' + this.state.logCount + ' 条')
-      if (this.state.logUpdated) { this.hint(() => '上次同步  ' + this.logTime(this.state.logUpdated)) }
+      this.hint(() => this.state.logFolder ? recordRoot + '/' + this.state.logFolder : this.state.logName)
+      if (!this.state.logWaiting) {
+        this.hint(() => '本机 ' + this.state.logCount + ' 条  ·  ' +
+          (this.state.logUpdated ? '上次同步 ' + this.logTime(this.state.logUpdated) : '尚未同步'))
+      }
     } else {
-      this.hint('在 /home/zhencang 保存机型、随机编号和文件指纹。系统在卸载后保留接续编号，重装后登录原账号可自动找回。')
+      this.hint('在 ' + recordRoot + ' 下按机型创建目录，同名时自动加序号。开启后会保存文件指纹和内部校验编号。')
+      this.hint('同机重装后登录原群晖账号，若系统保留了目录信息，就能找回已同步的记录，无需手机原片。')
     }
     if (this.state.logBusy) {
       LoadingProgress().width(28).height(28).color($r('app.color.brand_accent'))
@@ -489,7 +494,7 @@ export struct BackupPane {
       }
       if (this.state.logWaiting) {
         if (this.confirmUnlink) {
-          this.hint('仅清除本机接续编号。群晖记录会保留，未找回前备份可能会重新上传已删除的照片。')
+          this.hint('仅清除本机的接续设置。群晖记录会保留，未找回前备份可能会重新上传已删除的照片。')
           this.secondary(() => '确认取消自动接续', () => {
             this.confirmUnlink = false
             this.queue?.manageLog('abandon')
@@ -508,6 +513,9 @@ export struct BackupPane {
             this.secondary(() => '继续保存记录', () => this.queue?.manageLog('enable'))
           }
         } else {
+          if (!this.chosenLog) {
+            this.primary(() => '为本机新建记录', () => this.queue?.manageLog('enable'))
+          }
           this.secondary(() => this.state.devices.length ? '刷新设备列表' : '找回旧设备记录', () => {
             this.chosenLog = ''
             this.queue?.manageLog('list')
@@ -528,13 +536,11 @@ export struct BackupPane {
           }, (device: SavedDevice) => device.id + '-' + device.updated)
           if (this.chosenLog) {
             this.hint('请确认是原设备。接续后会合并跳过记录并继续保存，不会开启相册自动备份。')
-            this.primary(() => '确认接续 · ' + this.chosenLog.slice(-8), () => {
+            this.primary(() => '确认接续所选目录', () => {
               this.queue?.manageLog('restore', this.chosenLog)
               this.chosenLog = ''
             })
             this.secondary(() => '取消选择', () => { this.chosenLog = '' })
-          } else {
-            this.secondary(() => '为本机新建记录', () => this.queue?.manageLog('enable'))
           }
         }
       }

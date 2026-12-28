@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { registerHooks } from 'node:module'
 import { BackupQueue, BackupConfig, BackupRow } from '../entry/src/main/ets/core/Queue.ts'
 import {
-  Recovery, contentPrint, encodePrints, decodePrints, recordsPerFile, validDevice, validPart, deviceLabel
+  Recovery, contentPrint, encodePrints, decodePrints, recordsPerFile, validDevice, validPart, deviceLabel,
+  modelName, readableFolder, validLocation
 } from '../entry/src/main/ets/core/Recovery.ts'
 import { Sql } from './rdb-fixture.mjs'
 
@@ -299,6 +300,114 @@ class Binding {
   async write(value) {this.writes++;this.saved={...value}}
   async clear() {this.saved=undefined}
 }
+
+const phoneID='a'.repeat(32)
+const twinID='b'.repeat(32)
+const phoneFolder='HUAWEI Mate 80 Pro Max (2)'
+class ReadableRemote extends Remote {
+  newId(){return phoneID}
+  async reserve(){this.calls.push('reserve');return phoneFolder}
+  async devices(){return [{id:phoneFolder,label:phoneFolder,updated:1798300000000}]}
+  async put(dir,bytes,time){assert.equal(dir,phoneFolder);return super.put(id,bytes,time)}
+  async parts(dir){assert.equal(dir,phoneFolder);return super.parts(id)}
+  async read(dir,key){assert.equal(dir,phoneFolder);return super.read(id,key)}
+}
+
+test('readable names are safe single segments and only a complete path can identify a synced v2 log',()=>{
+  assert.equal(modelName('  HUAWEI   Mate 80 Pro Max  '),'HUAWEI Mate 80 Pro Max')
+  assert.equal(modelName('../Mate/80+'),'Mate 80+')
+  assert.equal(modelName('...'),'HarmonyOS')
+  assert.equal(deviceLabel(phoneFolder),phoneFolder)
+  for(const name of ['平板 11','Mate 80','Mate 80 (2)','Mate 80 (10)','Mate 80 (101)','Pura X Max']){
+    assert.ok(readableFolder(name),name)
+    assert.ok(validLocation(phoneID,name,true))
+  }
+  for(const name of ['',phoneID,id,'/home/zhencang/Mate','..','x/../z','x%2Fy','name\n',' name','Mate (1)','Mate (02)']){
+    assert.equal(readableFolder(name),false,name)
+    assert.equal(validLocation(phoneID,name,true),false)
+  }
+  assert.equal(validLocation(id,phoneFolder,true),false)
+  assert.equal(validLocation(phoneID,undefined,true),false)
+  assert.equal(validLocation(phoneID,undefined,false),true)
+})
+
+test('new logs claim only once, retry in place and survive an upgrade and a reinstall with no gallery',async t=>{
+  const remote=new ReadableRemote(), binding=new Binding()
+  const first=await setup(t,remote,undefined,binding)
+  await first.q.manageLog('enable')
+  await first.q.manageLog('save')
+  assert.deepEqual(remote.calls,[])
+  assert.equal(first.state.last.logName.includes(phoneID),false)
+  const empty=await setup(t,remote,undefined,binding)
+  empty.q.foreground(true)
+  await idle(empty.state)
+  assert.deepEqual(remote.calls,[])
+  assert.equal(empty.state.last.logEnabled,true)
+  empty.catalog.savePrint(hex(8),hex(9))
+  remote.fail=true
+  await empty.q.manageLog('save')
+  assert.deepEqual(binding.saved,{id:phoneID,folder:phoneFolder,enabled:true,synced:false})
+  assert.equal(empty.catalog.deviceLog().pending,true)
+  remote.fail=false
+  await empty.q.manageLog('save')
+  assert.equal(binding.saved.synced,true)
+  await empty.q.manageLog('disable')
+  assert.equal(binding.saved.folder,phoneFolder)
+  await empty.q.manageLog('enable')
+  assert.deepEqual(remote.calls,['reserve','put','put'])
+  const upgraded=new Recovery(empty.catalog,remote,binding)
+  await upgraded.loadBinding()
+  await upgraded.flush(active)
+  assert.equal(upgraded.label(),phoneFolder)
+  assert.equal(upgraded.waiting,undefined)
+  assert.deepEqual(remote.calls,['reserve','put','put'])
+  const next=await setup(t,remote,undefined,binding)
+  next.state.asset=undefined
+  next.q.foreground(true)
+  await idle(next.state)
+  assert.deepEqual(remote.calls,['reserve','put','put','parts','read'])
+  assert.equal(next.catalog.hasPrint(hex(9)),true)
+  assert.equal(next.state.opens,0)
+  assert.equal(next.state.last.logName,phoneFolder)
+  assert.equal(next.state.last.logFolder,phoneFolder)
+  assert.equal(next.catalog.deviceLog().folder,phoneFolder)
+  next.catalog.savePrint(hex(10),hex(11))
+  await next.q.manageLog('save')
+  assert.deepEqual(remote.calls.slice(4),['read','put'])
+})
+
+test('automatic restore rejects a replaced readable directory, even when all its files agree',async t=>{
+  const remote=new ReadableRemote(), binding=new Binding()
+  binding.saved={id:phoneID,folder:phoneFolder,enabled:true,synced:true}
+  remote.chunks.set(part(0),encodePrints(twinID,[{revision:hex(8),content:hex(9)}]))
+  const next=await setup(t,remote,undefined,binding)
+  next.q.foreground(true)
+  await idle(next.state)
+  assert.equal(next.state.last.logWaiting,true)
+  assert.equal(next.catalog.deviceLog().id,'')
+  assert.equal(next.catalog.hasPrint(hex(9)),false)
+  assert.equal(binding.saved.id,phoneID)
+  assert.deepEqual(remote.calls,['parts','read'])
+})
+
+test('manual recovery of a readable folder validates every part before committing its internal ID',async t=>{
+  const remote=new ReadableRemote(), binding=new Binding()
+  remote.chunks.set(part(0),encodePrints(twinID,[{revision:hex(8),content:hex(9)}]))
+  remote.chunks.set(part(1),encodePrints(phoneID,[{revision:hex(2),content:hex(3)}]))
+  const next=await setup(t,remote,undefined,binding)
+  await next.q.manageLog('list')
+  assert.equal(next.state.last.devices[0].label,phoneFolder)
+  assert.deepEqual(remote.calls,[])
+  await next.q.manageLog('restore',phoneFolder)
+  assert.equal(next.catalog.deviceLog().id,'')
+  assert.equal(next.catalog.hasPrint(hex(9)),false)
+  assert.equal(binding.saved,undefined)
+  remote.chunks.delete(part(1))
+  await next.q.manageLog('restore',phoneFolder)
+  assert.deepEqual(binding.saved,{id:twinID,folder:phoneFolder,enabled:true,synced:true})
+  assert.equal(next.catalog.hasPrint(hex(9)),true)
+  assert.equal(next.state.last.logName,phoneFolder)
+})
 
 async function idle(state) {
   for (let i=0;i<100 && state.last.logBusy;i++) await new Promise(r=>setImmediate(r))

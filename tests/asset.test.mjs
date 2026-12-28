@@ -374,7 +374,7 @@ test('personal records use scoped File Station paths, bounded validated download
       const path=JSON.parse(p.folder_path)
       calls.push(path)
       if(failure) return {success:false,error:{code:failure}}
-      const names=path===base?['unrelated',id]:[remoteName]
+      const names=path===base?['.unrelated',id]:[remoteName]
       const name=names[Number(p.offset)]
       return {success:true,data:{total:names.length,offset:Number(p.offset),files:[{
         isdir:path===base,name,path:path+'/'+name,additional:{time:{mtime:1798300000},size:stored.length}
@@ -392,10 +392,11 @@ test('personal records use scoped File Station paths, bounded validated download
     }
   }
   const records=new PersonalRecords(api,wire,root)
-  id=records.newId()
-  assert.equal(validDevice(id),true)
-  assert.notEqual(records.newId(),id)
-  assert.match(id,/^zc-Mate_80-/)
+  const internal=records.newId()
+  assert.equal(validDevice(internal),true)
+  assert.notEqual(records.newId(),internal)
+  assert.match(internal,/^[0-9a-f]{32}$/)
+  id='zc-Mate_80-'+internal // Still read and append existing v1 folders.
   assert.deepEqual(await records.devices(()=>true),[])
   failure=403
   await assert.rejects(records.devices(()=>true))
@@ -414,6 +415,75 @@ test('personal records use scoped File Station paths, bounded validated download
   await assert.rejects(records.put(id+'/..',payload,1798300000000))
   await assert.rejects(records.read(id,'../'+remoteName))
   assert.deepEqual(calls,[base,base,'upload',base,base,base,base+'/'+id,'download','download'])
+})
+
+test('first writes from identical phones reserve separate readable folders, even in a race',async t=>{
+  const {root}=setup(t)
+  const {PersonalRecords}=await import('../entry/src/main/ets/core/RecordFiles.ets')
+  const base='/home/zhencang'
+  const api={mediaEndpoint:()=>'https://example.test',headers:()=>({})}
+  const dirs=new Set()
+  const created=[]
+  let lists=0
+  const wire={async post(url,headers,body){
+    const p=Object.fromEntries(new URLSearchParams(body))
+    if(p.api==='SYNO.FileStation.List'){
+      assert.equal(JSON.parse(p.folder_path),base)
+      lists++
+      if(!dirs.has(base))return {success:false,error:{code:408}}
+      const files=Array.from(dirs).filter(d=>d!==base).map(path=>({path,isdir:true,name:path.split('/').pop()}))
+      return {success:true,data:{files,offset:0,total:files.length}}
+    }
+    assert.equal(p.api,'SYNO.FileStation.CreateFolder')
+    assert.equal(p.method,'create')
+    assert.equal(p.force_parent,'false')
+    const [parent]=JSON.parse(p.folder_path),[name]=JSON.parse(p.name)
+    const path=parent+'/'+name
+    assert.ok(path===base||parent===base)
+    if(dirs.has(path))return {success:false,error:{code:1100}}
+    dirs.add(path)
+    created.push(path)
+    return {success:true,data:{folders:[{name,isdir:true,path}]}}
+  }}
+  const live=()=>true
+  const a=new PersonalRecords(api,wire,root), b=new PersonalRecords(api,wire,root)
+  assert.deepEqual(await a.devices(live),[],'manual lookup never creates anything')
+  assert.equal(created.length,0)
+  assert.equal(await a.reserve(live),'Mate 80')
+  const twin=await Promise.all([a.reserve(live),b.reserve(live)])
+  assert.deepEqual(twin.sort(),['Mate 80 (2)','Mate 80 (3)'])
+  assert.deepEqual(created,[base,base+'/Mate 80',base+'/Mate 80 (2)',base+'/Mate 80 (3)'])
+  const before=lists
+  const choices=await b.devices(live)
+  assert.equal(lists,before+1)
+  assert.deepEqual(choices.map(d=>d.label),['Mate 80','Mate 80 (2)','Mate 80 (3)'])
+  dirs.add(base+'/MATE 80 (4)')
+  assert.equal(await b.reserve(live),'Mate 80 (5)')
+})
+
+test('failed, cancelled or mismatched folder creation never authorizes an upload',async t=>{
+  const {root}=setup(t)
+  const {PersonalRecords}=await import('../entry/src/main/ets/core/RecordFiles.ets')
+  const api={mediaEndpoint:()=>'https://example.test',headers:()=>({})}
+  let creates=0,reply
+  const wire={async post(url,headers,body){
+    const p=Object.fromEntries(new URLSearchParams(body))
+    if(p.api==='SYNO.FileStation.List')return {success:true,data:{total:0,offset:0,files:[]}}
+    creates++
+    return reply
+  }}
+  const records=new PersonalRecords(api,wire,root)
+  let checks=0
+  await assert.rejects(records.reserve(()=>++checks===1),/前台/)
+  assert.equal(creates,0)
+  for(reply of [{success:false,error:{code:403}},{success:false,error:{code:1100}},
+    {success:true,data:{folders:[{name:'Mate 80',path:'/home/Mate 80',isdir:true}]}}]){
+    await assert.rejects(records.reserve(()=>true))
+  }
+  assert.equal(creates,3)
+  for(const bad of ['..','../phone','Mate 80/Photos','/home/Photos','C:\\folder','a'.repeat(32)]){
+    await assert.rejects(records.parts(bad,()=>true),/目录/)
+  }
 })
 
 test('picker to queue to NAS transfer: verifies both live resources, cleans staging and skips exact repeats', async t=>{
@@ -673,7 +743,9 @@ test('persistent recovery survives removal of the RDB, scopes logins, and is cle
     async stationPost(h,body) {
       const f=body.fields
       assert.equal(f.overwrite,'false')
-      assert.match(f.path,/^\/home\/zhencang\/zc-Mate_80-[a-f0-9]{32}$/)
+      assert.equal(f.path,'/home/zhencang/Mate 80')
+      assert.equal(f.create_parents,'false')
+      assert.equal((await local.read()).folder,'Mate 80')
       copies.set(f.path+'/'+f.file.remoteFileName,new Uint8Array(fs.readFileSync(f.file.contentOrPath)))
       calls.push('save')
       return {success:true}
@@ -681,8 +753,19 @@ test('persistent recovery survives removal of the RDB, scopes logins, and is cle
     async post(url,h,body) {
       const params=Object.fromEntries(new URLSearchParams(body))
       const folder=JSON.parse(params.folder_path)
+      if(params.api==='SYNO.FileStation.CreateFolder'){
+        assert.deepEqual(folder,['/home/zhencang'])
+        assert.deepEqual(JSON.parse(params.name),['Mate 80'])
+        assert.equal(params.force_parent,'false')
+        calls.push('create')
+        return {success:true,data:{folders:[{name:'Mate 80',isdir:true,path:'/home/zhencang/Mate 80'}]}}
+      }
       assert.equal(params.api,'SYNO.FileStation.List')
-      assert.equal(folder,'/home/zhencang/'+(await local.read()).id)
+      if(folder==='/home/zhencang'){
+        calls.push('root')
+        return {success:true,data:{offset:0,total:0,files:[]}}
+      }
+      assert.equal(folder,'/home/zhencang/'+(await local.read()).folder)
       const entries=Array.from(copies.keys()).map(path=>({path,name:path.split('/').pop(),isdir:false}))
       calls.push('parts')
       return {success:true,data:{offset:0,total:entries.length,files:entries}}
@@ -713,7 +796,9 @@ test('persistent recovery survives removal of the RDB, scopes logins, and is cle
   assert.equal((await new DeviceBinding(owner('photo-owner','','nas.example.test:10001')).read()),undefined)
   assert.equal((await new DeviceBinding(owner('photo-owner','192.168.0.3')).read()).id,binding.id)
   const payload=JSON.parse(Buffer.from([...persistent.values()][0].get(asset.Tag.SECRET)).toString())
-  assert.deepEqual(Object.keys(payload).sort(),['enabled','id','scope','synced'])
+  assert.deepEqual(Object.keys(payload).sort(),['enabled','folder','id','scope','synced'])
+  assert.equal(payload.folder,'Mate 80')
+  assert.equal(payload.id,Buffer.from([...copies.values()][0]).subarray(4,20).toString('hex'))
   assert.doesNotMatch(JSON.stringify(payload),/photo-owner|192\.168|example\.test|other\.jpg|file:\/\//)
   first.close()
   // A new app sandbox sees the same OS-managed slot. No old RDB is copied.
@@ -723,7 +808,7 @@ test('persistent recovery survives removal of the RDB, scopes logins, and is cle
   other.foreground(true)
   assert.equal(view.logWaiting,false)
   assert.equal(view.logName,'')
-  assert.deepEqual(calls,['save'])
+  assert.deepEqual(calls,['root','create','save'])
   other.close()
   state.ctx.filesDir=path.join(root,'reinstalled')
   fs.mkdirSync(state.ctx.filesDir)
@@ -731,11 +816,12 @@ test('persistent recovery survives removal of the RDB, scopes logins, and is cle
   t.after(()=>{deviceInfo.marketName='Mate 80'})
   const q=await app(owner())
   assert.equal(view.logWaiting,true)
-  assert.deepEqual(calls,['save'])
+  assert.deepEqual(calls,['root','create','save'])
   q.foreground(true)
   for(let i=0;i<100 && view.logBusy;i++) await new Promise(resolve=>setImmediate(resolve))
   assert.equal(view.logCount,1,view.logMessage)
-  assert.equal(view.logName,'Mate 80 · '+binding.id.slice(-8))
+  assert.equal(view.logName,'Mate 80')
+  assert.equal(view.logFolder,'Mate 80')
   assert.equal(view.historyCount,0)
   assert.equal(view.automatic,false)
   assert.equal(state.requests,0)
@@ -747,7 +833,7 @@ test('persistent recovery survives removal of the RDB, scopes logins, and is cle
   again.foreground(true)
   assert.equal(view.logWaiting,false)
   assert.equal(view.logEnabled,true)
-  assert.deepEqual(calls,['save','parts','read'])
+  assert.deepEqual(calls,['root','create','save','parts','read'])
   again.close()
   await forgetBackup(state.ctx)
   assert.equal(persistent.size,0)

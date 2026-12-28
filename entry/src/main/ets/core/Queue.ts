@@ -143,6 +143,7 @@ export class TransferView {
   logPaused: boolean = false
   bindingWarning: string = ''
   logName: string = ''
+  logFolder: string = ''
   logUpdated: number = 0
   logCount: number = 0
   logEnabled: boolean = false
@@ -446,6 +447,7 @@ export class BackupQueue {
       snap.logPaused = log.waiting?.enabled === false
       snap.bindingWarning = log.bindingWarning
       snap.logName = log.label()
+      snap.logFolder = log.waiting?.folder ?? log.log.folder ?? ''
       snap.logEnabled = log.log.enabled
       snap.logUpdated = log.log.updated
       snap.logCount = log.log.count

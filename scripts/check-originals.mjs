@@ -31,7 +31,7 @@ function uncomment(text) {
 }
 
 export function checkSource(file, text) {
-  const code = uncomment(text)
+  let code = uncomment(text)
   const reject = reason => { throw new Error(file + ' — ' + reason) }
   if (file === 'module.json5') {
     for (const { name } of JSON.parse(text).module.requestPermissions) {
@@ -48,6 +48,17 @@ export function checkSource(file, text) {
     !code.includes('attrs.set(asset.Tag.IS_PERSISTENT, true)'))) reject('请核对本机接续编号的存储范围')
   const upload = file === 'core/Upload.ts'
   const records = file === 'core/RecordFiles.ets'
+  if (records) {
+    // Permit just this one exclusive mkdir for the log root or one checked
+    // model name. Leave any second call for the normal deny-by-default check.
+    const create = "api: 'SYNO.FileStation.CreateFolder', version: '2', method: 'create',\n" +
+      "      folder_path: JSON.stringify([directory ? recordRoot : '/home']),\n" +
+      "      name: JSON.stringify([directory || 'zhencang']), force_parent: 'false'"
+    if (!code.includes('if (directory && !readableFolder(directory)) throw') || !code.includes('form({\n      ' + create + '\n    })')) {
+      reject('设备记录目录创建范围已改变')
+    }
+    code = code.replace(create, '')
+  }
   if (file === 'core/Recovery.ts' && !/^export const recordRoot = '\/home\/zhencang'\s*$/m.test(code)) {
     reject('设备记录目录已改变')
   }
@@ -88,11 +99,11 @@ export function checkSource(file, text) {
   if (records) {
     const form = /const\s+fields\s*:[^={]+=\s*\{([^{}]+)\}\s*const\s+reply\s*=\s*await\s+station\.send\(\s*fields\s*,\s*name\s*\)/
     const args = form.exec(code)?.[1].replace(/'[^']*'|\s+/g, token => token.trim())
-    if (args !== "'api':'SYNO.FileStation.Upload','version':'2','method':'upload','path':path,'create_parents':'true','overwrite':'false'" ||
-      !/^    const path = folder\(id\)$/m.test(code) ||
-      !/^  if \(!validDevice\(id\)\) throw new Error\([^\n]+\)\s+return recordRoot \+ '\/' \+ id$/m.test(code) ||
+    if (args !== "'api':'SYNO.FileStation.Upload','version':'2','method':'upload','path':path,'create_parents':legacyDevice(directory)?'true':'false','overwrite':'false'" ||
+      !/^    const path = folder\(directory\)$/m.test(code) ||
+      !/^  if \(!legacyDevice\(directory\) && !readableFolder\(directory\)\) throw new Error\([^\n]+\)\s+return recordRoot \+ '\/' \+ directory$/m.test(code) ||
       !code.includes('if (!validPart(name) || bytes.length > maxRecordBytes) throw') ||
-      !code.includes("path: JSON.stringify([folder(id) + '/' + name])")) {
+      !code.includes("path: JSON.stringify([folder(directory) + '/' + name])")) {
       reject('设备记录上传目录或防覆盖参数已改变')
     }
     rest = code.replace(form, '')

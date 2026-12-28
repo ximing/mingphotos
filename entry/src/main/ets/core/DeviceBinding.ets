@@ -2,7 +2,7 @@ import { asset } from '@kit.AssetStoreKit'
 import { util } from '@kit.ArkTS'
 import { BusinessError } from '@kit.BasicServicesKit'
 import { hash } from '@kit.CoreFileKit'
-import { validDevice } from './Recovery'
+import { validLocation } from './Recovery'
 import type { BindingStore, SavedBinding } from './Recovery'
 
 // Independent of login credentials. One active connection, as in the RDB.
@@ -83,16 +83,18 @@ export class DeviceBinding implements BindingStore {
     if (!(secret instanceof Uint8Array) || rows.length !== 1) throw new Error('接续编号格式无效')
     const entry = JSON.parse(new util.TextDecoder().decodeToString(secret)) as StoredBinding
     if (!entry || typeof entry.scope !== 'string' || !/^[0-9a-f]{64}$/.test(entry.scope) ||
-      typeof entry.id !== 'string' || !validDevice(entry.id) || typeof entry.enabled !== 'boolean' ||
+      !validLocation(entry.id, entry.folder, entry.synced) || typeof entry.enabled !== 'boolean' ||
       typeof entry.synced !== 'boolean') throw new Error('接续编号格式无效')
     if (entry.scope !== scopeFor(this.owner)) return undefined
-    return {id:entry.id, enabled:entry.enabled, synced:entry.synced}
+    const value: SavedBinding = {id:entry.id, enabled:entry.enabled, synced:entry.synced}
+    if (entry.folder !== undefined) value.folder = entry.folder
+    return value
   }
 
   async write(value: SavedBinding): Promise<void> {
-    if (!validDevice(value.id)) throw new Error('接续编号格式无效')
+    if (!validLocation(value.id, value.folder, value.synced)) throw new Error('接续目录或校验编号无效')
     const entry: StoredBinding = {
-      scope:scopeFor(this.owner), id:value.id, enabled:value.enabled, synced:value.synced
+      scope:scopeFor(this.owner), id:value.id, folder:value.folder, enabled:value.enabled, synced:value.synced
     }
     const attrs = selector()
     attrs.set(asset.Tag.SECRET, bytes(JSON.stringify(entry)))
@@ -104,7 +106,8 @@ export class DeviceBinding implements BindingStore {
       await asset.add(attrs)
       // Check the same read path that will be used on the next install.
       const saved = await this.readSlot()
-      if (!saved || saved.id !== entry.id || saved.enabled !== entry.enabled || saved.synced !== entry.synced) {
+      if (!saved || saved.id !== entry.id || saved.folder !== entry.folder ||
+        saved.enabled !== entry.enabled || saved.synced !== entry.synced) {
         throw new Error('接续编号未能保存')
       }
     })
