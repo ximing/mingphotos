@@ -121,6 +121,18 @@ export class Picks {
     return this.pool().items()
   }
 
+  forgetPhoto(item: Frame): void {
+    if (!this.current(this.store.owner)) return
+    const key = item.selectionKey()
+    // An automatic preview is ineligible as soon as its private file is gone.
+    // Do not overwrite the card process's metadata during a concurrent refill.
+    for (const p of this.recommendations()) {
+      if (p.key === key) discard(this.pathFor(p))
+    }
+    for (const id of this.momentIds()) this.update(id, false)
+    this.remove(key)
+  }
+
   unavailable(p: Selection, denied: boolean): void {
     if (!this.current(this.store.owner) || (!p.sharedAlbum && !p.team)) return
     // Only delete automatic copies that belong to the current connection.

@@ -7,30 +7,13 @@ import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { pageHandlers } from './page-fixture.mjs'
+import { get, row, book, fake, granted, fail } from './photo-fixture.mjs'
 import { Photos, Frame, day, clock, duration, endpoint, localIp, frameFrom, merge, strips, galleryColumns, frameIndex, timelineRow,
   checkedRange, daily, companion, movieOffset, sampleFrames, PAGE_SIZE, isImage } from '../entry/src/main/ets/core/Library.ts'
 
 const raw = new URL('../entry/src/main/resources/rawfile/', import.meta.url)
 const image = name => fs.readFileSync(new URL(name,raw))
 const buffer = b => b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength)
-const get = data => ({success: true, data})
-const row = (id, type = 'photo') => ({id,type,filename:'IMG_09.'+(type==='video'?'mp4':'jpg'),
-  time:Date.UTC(2024,11,25,23,57)/1000,folder_id:3, filesize:1278,
-  additional:{thumbnail:{unit_id:id+800,cache_key:id+'_1701'},video_meta:{duration:3000}}})
-const book = [row(16),row(21,'video'),row(22,'live')]
-function fake(replies = []) {
-  const seen = []
-  const api = new Photos('example.com:5001', {
-    async post(url, headers, body) {
-      seen.push({url,headers,params:Object.fromEntries(new URLSearchParams(body))})
-      return replies.shift() || get({list:book})
-    }
-  })
-  return {api,seen}
-}
-const granted = () => get({sid:'test-session',synotoken:'test-nonce'})
-const fail = code => ({success:false,error:{code}})
-
 test('HTTPS origins are normalized and cannot contain paths, credentials or queries',()=>{
   assert.equal(endpoint(' NAS.Example.test:5001/ '),'https://nas.example.test:5001')
   assert.equal(endpoint('https://10.0.0.2:5001'),'https://10.0.0.2:5001')
@@ -1359,4 +1342,70 @@ test('no media space changes from backup, offline preview or after disconnection
     assert.equal(main.team, false)
     assert.equal(main.loads, 0)
   }
+})
+
+test('a LAN timeout never replays a destructive photo request via the public route', async () => {
+  const wire = new Wire('example.test:5001', '10.0.0.2')
+  const api = new Photos('example.test:5001', wire)
+  api.useSession({ sid: 'demo', token: '' })
+  const start = sent.length
+  respond = (req) => {
+    if (new URLSearchParams(req.content).get('method') === 'delete') {
+      throw Object.assign(new Error('timeout'), { code: 1007900028 })
+    }
+    return { statusCode: 200, toJSON: () => get({ list: [row(9)] }) }
+  }
+  await assert.rejects(
+    api.deleteNasPhoto(frameFrom(row(9), false), () => true),
+    /未能确认/
+  )
+  assert.deepEqual(
+    sent.slice(start).map((req) => new URLSearchParams(req.content).get('method')),
+    ['get', 'delete']
+  )
+  wire.close()
+})
+
+test('forgetting a NAS item clears its previews, in-flight requests and picks but keeps same IDs in other spaces', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zhencang-forget-'))
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }))
+  const app = new Library({ filesDir: root, cacheDir: root }, 'example.test')
+  app.api.useSession({ sid: 'demo', token: '' })
+  app.setOwner('A')
+  const item = frameFrom(row(17), false)
+  const other = frameFrom(row(17), true)
+  const picks = new Picks(root)
+  picks.enter('A')
+  const fixture = { data: async () => buffer(image('scene2.jpg')) }
+  await picks.toggle(item, fixture)
+  await picks.toggle(other, fixture)
+  const picked = picks.pathFor(picks.items().find((p) => p.key === 'p17'))
+  respond = () => ({ statusCode: 200, toJSON: () => get({ list: [row(17)] }) })
+  assert.equal((await app.page(false, false, 0)).count, 1)
+  respond = () => ({ statusCode: 200, body: buffer(image('scene2.jpg')) })
+  const small = await app.obtain(item, 'sm')
+  const large = await app.obtain(item, 'xl')
+  const keep = await app.obtain(other, 'sm')
+  let finish
+  const inFlight = new Promise((resolve) => {
+    finish = resolve
+  })
+  respond = () => inFlight
+  const pending = assert.rejects(app.obtain(item, 'full'))
+  app.forgetPhoto(item)
+  picks.forgetPhoto(item)
+  finish({ statusCode: 200, body: buffer(image('scene2.jpg')) })
+  await pending
+  assert.equal(app.peekPicture(item), '')
+  assert.equal(app.peekPicture(other), pathToFileURL(keep).href)
+  assert.deepEqual(
+    new Picks(root).items().map((x) => x.key),
+    ['s17']
+  )
+  assert.ok(!fs.existsSync(picked) && fs.existsSync(keep))
+  respond = () => ({ statusCode: 200, toJSON: () => get({ list: [] }) })
+  assert.equal((await app.page(false, false, 0)).count, 0)
+  for (let i = 0; i < 30 && (fs.existsSync(small) || fs.existsSync(large)); i++) await wait(5)
+  assert.ok(!fs.existsSync(small) && !fs.existsSync(large))
+  app.close(true)
 })

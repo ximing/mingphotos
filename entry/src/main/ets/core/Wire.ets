@@ -191,11 +191,11 @@ export class Wire implements Transport {
     return reply
   }
 
-  async post(url: string, headers: Record<string, string>, body: string): Promise<Reply> {
+  async post(url: string, headers: Record<string, string>, body: string, allowFallback: boolean = true): Promise<Reply> {
     const reqHeaders = copyHeaders(headers)
     reqHeaders['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8'
     const res = await this.fetch((_useLanDns: boolean): rcp.Request =>
-      new rcp.Request(url, 'POST', reqHeaders, body)
+      new rcp.Request(url, 'POST', reqHeaders, body), undefined, () => allowFallback
     )
     try {
       const data = res.toJSON() as Reply

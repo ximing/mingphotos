@@ -62,6 +62,21 @@ export function checkSource(file, text) {
   if (file === 'core/Recovery.ts' && !/^export const recordRoot = '\/home\/zhencang'\s*$/m.test(code)) {
     reject('设备记录目录已改变')
   }
+  if (file === 'core/Library.ts') {
+    // Only the reviewed single-photo request is exempt. Every other delete
+    // method, path-based API, batch or extra field still fails below.
+    const request = "reply = await this.wire.post(this.url, this.headers(), form({\n" +
+      "        api: team ? 'SYNO.FotoTeam.Browse.Item' : 'SYNO.Foto.Browse.Item',\n" +
+      "        version: '2', method: 'delete', id: JSON.stringify([id])\n      }), false)"
+    const start = code.indexOf('async deleteNasPhoto(item: Frame, stillSelected: () => boolean)')
+    const end = code.indexOf('\n  }', start)
+    const removal = code.slice(start, end)
+    if (!removal.includes(request) || !removal.includes('if (!canDeletePhoto(item)) throw') ||
+        !removal.includes('const id = item.id') || !removal.includes('const team = item.team') ||
+        !removal.includes('!samePhoto(item, before.frames[0])') || !removal.includes('!stillSelected()') ||
+        !removal.includes('if (after.count !== 0) throw')) reject('单张照片删除范围或核对条件已改变')
+    code = code.slice(0, start) + removal.replace(request, '') + code.slice(end)
+  }
   for (const [api] of code.matchAll(/\bSYNO\.[\w.]+/gi)) {
     if (!endpoints.has(api) || (!upload && !records && api === 'SYNO.FileStation.Upload') ||
       (!records && api === 'SYNO.FileStation.Download')) reject('未审核的 NAS 接口 ' + api)
@@ -133,7 +148,7 @@ export function checkOriginals() {
   checkSource('module.json5', readFileSync(join(main, 'module.json5'), 'utf8'))
   const dir = join(main, 'ets')
   const files = readdirSync(dir, { recursive: true }).filter(file => /\.(?:ets|ts|m?js)$/.test(file))
-  for (const required of ['core/Upload.ts', 'core/Phone.ets', 'core/RecordFiles.ets', 'core/Recovery.ts', 'core/DeviceBinding.ets']) {
+  for (const required of ['core/Library.ts', 'core/Upload.ts', 'core/Phone.ets', 'core/RecordFiles.ets', 'core/Recovery.ts', 'core/DeviceBinding.ets']) {
     if (!files.includes(required)) throw new Error('缺少原件检查目标 ' + required)
   }
   for (const file of files) checkSource(file, readFileSync(join(dir, file), 'utf8'))

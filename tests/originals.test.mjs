@@ -158,3 +158,19 @@ test('1000 synthetic originals survive name collisions and reverse-order retry b
   assert.ok(receipts.every(path => checked.has(path)))
   assert.deepEqual(files.get(existing), Buffer.from('sample-kept'))
 })
+
+test('the one confirmed photo request cannot become a batch, path delete or retry', () => {
+  const file = 'core/Library.ts'
+  const current = source(file)
+  for (const [from, to] of [
+    ["method: 'delete', id: JSON.stringify([id])", "method: 'delete', id: JSON.stringify([id, 2])"],
+    ["method: 'delete', id:", "method: 'delete', path:"],
+    ['}), false)', '}), true)'], ['!stillSelected()', 'false'],
+    ['!samePhoto(item, before.frames[0])','false'], ['after.count !== 0','false']
+  ]) {
+    const changed = current.replace(from, to)
+    assert.notEqual(changed, current)
+    assert.throws(() => checkSource(file, changed), /删除|NAS/)
+  }
+  assert.throws(() => checkSource(file, current + "\nform({method: 'delete', id: ids})"), /NAS/)
+})

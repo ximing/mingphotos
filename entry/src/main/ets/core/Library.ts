@@ -106,6 +106,7 @@ export class Frame {
   albumOffset: number = 0
   itemOffset: number = 0
   sharedAlbum: number = 0
+  directItem: boolean = false
   id: number = 0
   name: string = ''
   stamp: number = 0
@@ -134,6 +135,8 @@ export class Frame {
 export function frameFrom(row: PhotoRow, team: boolean): Frame {
   const f = new Frame()
   f.id = row.id
+  f.directItem = typeof row.filename === 'string' && row.filename.length > 0 &&
+    (row.type === 'photo' || row.type === 'live')
   f.name = row.filename || ('照片 ' + row.id)
   f.stamp = Number(row.time) || 0
   f.team = team
@@ -151,6 +154,26 @@ export function frameFrom(row: PhotoRow, team: boolean): Frame {
   const milliseconds = Number(meta?.duration_ms ?? meta?.duration)
   f.seconds = Number.isFinite(milliseconds) && milliseconds > 0 ? milliseconds / 1000 : 0
   return f
+}
+
+// A cover, face, demo item, video or invitation is never an original that
+// the viewer can delete. The space always comes from the item, not the tab.
+export function canDeletePhoto(f: Frame): boolean {
+  return f.directItem === true && f.sample === 0 && f.sharedAlbum === 0 && !f.portrait &&
+    typeof f.team === 'boolean' && Number.isSafeInteger(f.id) && f.id > 0 &&
+    (f.kind === 'photo' || f.kind === 'live') && !!f.name && (f.stamp > 0 || f.size > 0 || !!f.cache)
+}
+
+export function samePhoto(a: Frame, b: Frame): boolean {
+  return canDeletePhoto(a) && canDeletePhoto(b) && a.id === b.id && a.team === b.team &&
+    a.name === b.name && a.stamp === b.stamp && a.kind === b.kind &&
+    (!a.folder || a.folder === b.folder) && (!a.size || a.size === b.size) &&
+    (!a.cache || a.cache === b.cache)
+}
+
+export function withoutPhoto(frames: Frame[], item: Frame): Frame[] {
+  const key = item.selectionKey()
+  return frames.filter((f: Frame) => f.selectionKey() !== key)
 }
 
 export function two(n: number): string { return n < 10 ? '0' + n : String(n) }
@@ -346,7 +369,7 @@ export interface ResultData {
   id?: number
 }
 export interface Transport {
-  post(url: string, headers: Record<string, string>, body: string): Promise<Reply>
+  post(url: string, headers: Record<string, string>, body: string, allowFallback?: boolean): Promise<Reply>
 }
 export class Batch {
   frames: Frame[] = []
@@ -588,6 +611,8 @@ export class Photos {
     for (const row of rows) {
       if (!row || !Number.isSafeInteger(row.id) || row.id <= 0) continue
       const item = frameFrom(row, row.owner_user_id === 0)
+      // A mixed album cannot infer the target space when ownership is missing.
+      if (received || !Number.isSafeInteger(row.owner_user_id) || (row.owner_user_id ?? -1) < 0) item.directItem = false
       if (received) {
         item.sharedAlbum = albumId
         item.albumOffset = this.invitations.get(albumId)?.listOffset ?? 0
@@ -639,6 +664,45 @@ export class Photos {
       if (!videos || f.video()) page.frames.push(f)
     }
     return page
+  }
+
+  // Exactly one user-confirmed Photos item. Read the live record first:
+  // the viewer may have opened an old page or a cached desktop selection.
+  async deleteNasPhoto(item: Frame, stillSelected: () => boolean): Promise<void> {
+    if (!canDeletePhoto(item)) throw new Error('此照片不支持删除')
+    const id = item.id
+    const team = item.team
+    const session = this.sid
+    const before = await this.list(team, false, 0, id)
+    if (before.count !== 1 || before.frames.length !== 1 || !samePhoto(item, before.frames[0]) ||
+      id !== item.id || team !== item.team || session !== this.sid || !stillSelected()) {
+      throw new Error('照片或连接已变化，未执行删除，请刷新列表')
+    }
+    let reply: Reply
+    try {
+      reply = await this.wire.post(this.url, this.headers(), form({
+        api: team ? 'SYNO.FotoTeam.Browse.Item' : 'SYNO.Foto.Browse.Item',
+        version: '2', method: 'delete', id: JSON.stringify([id])
+      }), false)
+    } catch (_) {
+      throw new Error('未能确认删除结果，请刷新列表核对')
+    }
+    if (reply.success !== true) {
+      const code = reply.error?.code ?? 0
+      if ([106, 107, 119].includes(code)) throw new SessionExpiredError()
+      if ([105, 609, 803].includes(code)) throw new AccessDeniedError('没有删除这张照片的权限')
+      throw new Error('群晖未完成删除，请检查权限并刷新列表（' + code + '）')
+    }
+    // Some servers acknowledge requests even when no item was removed.
+    // Never issue the mutation again after an ambiguous response.
+    if (session !== this.sid) throw new Error('连接已变化，请刷新列表核对删除结果')
+    let after: Batch
+    try {
+      after = await this.list(team, false, 0, id)
+    } catch (_) {
+      throw new Error('群晖已受理，未能确认删除结果，请刷新列表')
+    }
+    if (after.count !== 0) throw new Error('照片仍在群晖，请检查删除权限或稍后刷新')
   }
 
   thumbnail(f: Frame, size: string): string {

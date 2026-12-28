@@ -1,5 +1,5 @@
 import { sampleImage } from '../core/Sample'
-import { Frame, clock, day, companion, Selection, frameIndex } from '../core/Library'
+import { Frame, clock, day, companion, Selection, frameIndex, canDeletePhoto } from '../core/Library'
 import { Library } from '../core/Media'
 import { RequestCanceledError } from '../core/Wire'
 import { Hinge, sizeLabel } from '../core/Discovery'
@@ -361,6 +361,8 @@ export struct Viewer {
   initial: number = 0
   onClose: () => void = () => {}
   onViewed: (key: string) => void = () => {}
+  @Prop deleting: boolean = false
+  onDelete: (item: Frame) => void = () => {}
   onToggle: (item: Frame) => void = () => {}
   onNextPage: () => void = () => {}
   @State private details: boolean = false
@@ -529,45 +531,58 @@ export struct Viewer {
           }
           Text(this.current().name).fontSize(13).fontColor($r('app.color.text_secondary')).maxLines(1)
             .textOverflow({ overflow: TextOverflow.Ellipsis })
-          Scroll() {
-            Row({ space: 9 }) {
-              if (this.current().video()) {
-                this.option('auto', () => {
-                  this.auto = !this.auto
-                  this.waitForNext = false
-                })
-                if (!this.playing) {
-                  this.option('播放', () => { this.playing = true })
-                }
-              } else if (this.playing) {
-                this.option('回到照片', () => { this.playing = false })
-              } else {
-                if (!this.current().sample) {
-                  this.option('full', () => { this.full = !this.full })
-                }
-                if (this.current().kind === 'live' || this.paired()) {
-                  this.option(this.paired() ? '试播同名短片' : '播放动态', () => {
-                    this.embedded = false
-                    this.playing = true
+          Row({ space: 10 }) {
+            Scroll() {
+              Row({ space: 9 }) {
+                if (this.current().video()) {
+                  this.option('auto', () => {
+                    this.auto = !this.auto
+                    this.waitForNext = false
                   })
-                } else if (!this.current().sample && /\.jpe?g$/i.test(this.current().name)) {
-                  this.option('查找内嵌动态', () => { this.embedded = true; this.playing = true })
-                }
-                if (this.current().sample && this.current().kind !== 'live') {
-                  this.option('pick', () => this.onToggle(this.current()))
-                }
-              }
-              // A sparse search can scan a batch without finding another hit.
-              // Let the user continue from that cursor, or retry after an error.
-              if (this.canLoad && this.at + 1 === this.frames.length) {
-                if (this.loading) {
-                  LoadingProgress().width(24).height(24).color($r('app.color.icon_accent'))
+                  if (!this.playing) {
+                    this.option('播放', () => { this.playing = true })
+                  }
+                } else if (this.playing) {
+                  this.option('回到照片', () => { this.playing = false })
                 } else {
-                  this.option('加载下一页', () => this.onNextPage())
+                  if (!this.current().sample) {
+                    this.option('full', () => { this.full = !this.full })
+                  }
+                  if (this.current().kind === 'live' || this.paired()) {
+                    this.option(this.paired() ? '试播同名短片' : '播放动态', () => {
+                      this.embedded = false
+                      this.playing = true
+                    })
+                  } else if (!this.current().sample && /\.jpe?g$/i.test(this.current().name)) {
+                    this.option('查找内嵌动态', () => { this.embedded = true; this.playing = true })
+                  }
+                  if (this.current().sample && this.current().kind !== 'live') {
+                    this.option('pick', () => this.onToggle(this.current()))
+                  }
                 }
-              }
-            }.height(40)
-          }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).height(41).width('100%')
+                // A sparse search can scan a batch without finding another hit.
+                // Let the user continue from that cursor, or retry after an error.
+                if (this.canLoad && this.at + 1 === this.frames.length) {
+                  if (this.loading) {
+                    LoadingProgress().width(24).height(24).color($r('app.color.icon_accent'))
+                  } else {
+                    this.option('加载下一页', () => this.onNextPage())
+                  }
+                }
+              }.height(40)
+            }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).height(41).layoutWeight(1)
+            if (!this.library?.demo && !this.playing && canDeletePhoto(this.current())) {
+              Button({ type: ButtonType.Circle }) {
+                if (this.deleting) {
+                  LoadingProgress().width(21).height(21).color($r('app.color.error_text'))
+                } else {
+                  SymbolGlyph($r('sys.symbol.trash')).fontSize('20vp').fontColor([$r('app.color.error_text')])
+                }
+              }.width(44).height(44).backgroundColor($r('app.color.bg_surface_soft'))
+                .accessibilityText(this.deleting ? '正在删除' : '删除群晖原片')
+                .onClick(() => this.onDelete(this.current()))
+            }
+          }.width('100%')
         }.width(this.hinge.left ? this.screenWidth - this.hinge.left : '100%')
           .height(this.hinge.top ? this.screenHeight - this.hinge.top : this.hinge.left ? '100%' : undefined)
           .padding({
@@ -578,6 +593,6 @@ export struct Viewer {
           })
           .justifyContent(FlexAlign.Center).flexShrink(0)
       }.layoutWeight(1).width('100%')
-    }.width('100%').height('100%').backgroundColor($r('app.color.bg_page'))
+    }.width('100%').height('100%').backgroundColor($r('app.color.bg_page')).enabled(!this.deleting)
   }
 }

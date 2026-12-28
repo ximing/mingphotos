@@ -8,7 +8,7 @@ import { loginLayout, SafeInsets } from '../core/Layout'
 import { backupTitle, BackupPane } from '../views/BackupPane'
 import { common } from '@kit.AbilityKit'
 import { fileIo as fs } from '@kit.CoreFileKit'
-import { AccessDeniedError, Frame, PhotoAlbum, Selection, merge, isSessionExpired, LoginRejectedError } from '../core/Library'
+import { AccessDeniedError, Frame, PhotoAlbum, Selection, merge, isSessionExpired, LoginRejectedError, canDeletePhoto, samePhoto, withoutPhoto, frameIndex } from '../core/Library'
 import { Library, saveFile, discard } from '../core/Media'
 import { readDiag, clearDiag, recordDiag } from '../core/Diag'
 import { Picks } from '../widget/Picks'
@@ -99,6 +99,9 @@ struct Index {
   // The gallery and search list stay mounted under Viewer. Only notify the
   // originating list on dismissal, never for intermediate swipes.
   private viewedKey: string = ''
+  @State private deleting: boolean = false
+  @State private removedResult: Frame = new Frame()
+  @State private viewerRevision: number = 0
   @State private galleryTarget: string = ''
   @State private searchTarget: string = ''
   @State private resultMore: boolean = false
@@ -235,6 +238,7 @@ struct Index {
   }
 
   onBackPress(): boolean {
+    if (this.deleting) { this.toast('正在核对群晖删除结果'); return true }
     if (this.reauth) { this.closeReauth(); return true }
     if (this.policyMode) { this.policyMode = ''; return true }
     if (this.decision) { this.answer('cancel'); return true }
@@ -525,6 +529,8 @@ struct Index {
     this.search = false
     const wasDemo = this.library?.demo
     this.active = -1
+    this.deleting = false
+    this.removedResult = new Frame()
     this.viewedKey = ''
     this.galleryTarget = ''
     this.searchTarget = ''
@@ -659,6 +665,7 @@ struct Index {
 
   private reset(): void {
     this.search = false
+    this.removedResult = new Frame()
     this.galleryTarget = ''
     this.searchTarget = ''
     this.periods = this.tab === 0 ? this.photoView.ranges() : []
@@ -713,7 +720,7 @@ struct Index {
   }
 
   private incoming(): void {
-    if (!this.connected || !this.openPick || this.decision) return
+    if (this.deleting || !this.connected || !this.openPick || this.decision) return
     this.policyMode = ''
     if (this.openPick === 'memories' || this.openPick === 'curate') {
       const curate = this.openPick === 'curate'
@@ -805,6 +812,101 @@ struct Index {
       }
     }
     finally { this.choosing = false }
+  }
+
+  private viewing(item: Frame): boolean {
+    if (this.active < 0 || !this.connected || this.reauth || this.choosing) return false
+    const frames = this.single.length ? this.single : this.frames
+    const index = this.viewedKey ? frameIndex(frames, this.viewedKey, this.active) : this.active
+    return !!frames[index] && samePhoto(item, frames[index])
+  }
+
+  private confirmDelete(item: Frame): void {
+    const library = this.library
+    if (this.deleting || !library?.api || !canDeletePhoto(item) || !this.viewing(item)) return
+    const space = item.team ? '共享空间' : '个人空间'
+    const impact = item.team ? '其他用户也会失去这张照片。' : '相关相册和分享中也将移除这张照片。'
+    const live = item.kind === 'live' ? '动态照片中的视频也可能一并删除。' : ''
+    const session = this.session
+    this.getUIContext().showAlertDialog({
+      title: '删除群晖' + space + '原片？',
+      message: '「' + item.name + '」\n' + impact + live + '手机原件保留。群晖未开启回收站时可能无法恢复。',
+      primaryButton: {
+        value: '取消', defaultFocus: true, action: () => {},
+        backgroundColor: $r('app.color.brand_accent'), fontColor: $r('app.color.brand_on_accent')
+      },
+      secondaryButton: {
+        value: '删除原片', fontColor: $r('app.color.error_text'),
+        action: () => { this.deleteConfirmed(item, library, session) }
+      }
+    })
+  }
+
+  private async deleteConfirmed(item: Frame, library: Library, session: number): Promise<void> {
+    const current = (): boolean => session === this.session && library === this.library && this.viewing(item)
+    if (this.deleting || !library.api || !current()) return
+    this.deleting = true
+    try {
+      await library.api.deleteNasPhoto(item, current)
+      if (session !== this.session || library !== this.library) return
+      library.forgetPhoto(item)
+      let cleaned = true
+      try {
+        this.book?.forgetPhoto(item)
+        this.selected = this.book?.items() ?? []
+        this.recommendations = this.book?.recommendations() ?? []
+      } catch (_) { cleaned = false }
+      this.removeFromView(item)
+      this.toast(cleaned ? '已删除群晖原片，手机原件保留' : '群晖原片已删除，请检查桌面精选')
+    } catch (e) {
+      if (session !== this.session || library !== this.library) return
+      library.invalidatePages()
+      if (isSessionExpired(e)) {
+        this.toast('会话已失效，请恢复登录后重新确认删除')
+        this.promptReauth('deletePhotoRequest')
+      } else {
+        this.toast((e as Error).message || '未能确认删除结果，请刷新列表')
+      }
+    } finally {
+      if (session === this.session) {
+        this.deleting = false
+        if (this.openPick) this.incoming()
+      }
+    }
+  }
+
+  private removeFromView(item: Frame): void {
+    const fromSingle = this.single.length > 0
+    const items = fromSingle ? this.single : this.frames
+    const index = frameIndex(items, item.selectionKey(), this.active)
+    const remaining = withoutPhoto(this.frames, item)
+    if (remaining.length < this.frames.length) {
+      // The next offset is in server rows. The removed row no longer counts.
+      if (this.loading) {
+        ++this.generation
+        this.loading = false
+      }
+      this.cursor = Math.max(0, this.cursor - 1)
+      this.frames = remaining
+    }
+    this.catalog = withoutPhoto(this.catalog, item)
+    if (this.nextResults) {
+      this.removedResult = item
+      this.resultLoading = false
+    }
+    if (this.tab === 2) this.deskRetrySeq++
+    if (fromSingle) this.single = withoutPhoto(this.single, item)
+    const next = fromSingle ? this.single : this.frames
+    if (!next.length || index < 0) {
+      this.viewedKey = ''
+      this.dismiss()
+      return
+    }
+    this.active = Math.min(index, next.length - 1)
+    this.viewedKey = next[this.active].selectionKey()
+    // Recreate the two lazy controls together so neither reuses the removed
+    // item's image, playback state or indices after the data shifts left.
+    this.viewerRevision++
   }
 
   private remove(p: Selection): void {
@@ -1196,7 +1298,7 @@ struct Index {
             this.toast('已清除浏览缓存和最近搜索')
           })
       }
-      this.note('浏览与备份', '浏览只读，确认备份后才会写入个人空间。不会删除或覆盖原件。浏览缓存最多 120 MiB，同一账号可复用缩略图，退出登录时清除。登录凭据保存在本机系统凭据库。下次打开优先复用会话，退出登录后清除。')
+      this.note('浏览与备份', '备份只写入个人空间。你在大图页确认删除时会删除群晖原片，手机原件保留。浏览缓存最多 120 MiB，同一账号可复用缩略图，退出登录时清除。登录凭据保存在本机系统凭据库。下次打开优先复用会话，退出登录后清除。')
       if (!this.library?.demo) {
         this.note('本机备份记录', '按当前连接保留已校验的文件版本、名称、大小、动态状态、时间和目标路径，另存最近一批手选清单供重试。不会保存图库临时授权。')
       }
@@ -1275,7 +1377,7 @@ struct Index {
                 albums: this.tab === ALBUMS, received: this.received, videos: this.tab === 1,
                 revision: this.searchRevision, expired: () => this.promptReauth('search'),
                 back: () => { this.search = false },
-                returnKey: this.searchTarget,
+                returnKey: this.searchTarget, removed: this.removedResult,
                 open: (frames: Frame[], index: number, more: boolean, next: () => void) => {
                   this.searchTarget = ''
                   this.single = frames
@@ -1311,20 +1413,23 @@ struct Index {
           PrivacySheet({ hinge: this.hinge, onAnswer: () => { this.policyMode = '' } })
         }
         if (this.active >= 0) {
-          Viewer({ library: this.library!, frames: this.single.length ? this.single : this.frames,
-            initial: this.active, picks: this.selected,
-            canLoad: this.search ? this.resultMore : !this.single.length && this.showingItems() && this.more,
-            loading: this.search ? this.resultLoading : this.loading,
-            onViewed: (key: string) => { this.viewedKey = key },
-            hinge: this.hinge, screenHeight: this.heightVp, screenWidth: this.widthVp,
-            continuous: this.tab === 1, onClose: () => this.dismiss(),
-            onNextPage: () => {
-              if (this.nextResults) {
-                this.resultLoading = true
-                this.nextResults()
-              } else if (!this.single.length && !this.search) this.load()
-            },
-            onToggle: (f: Frame) => this.toggle(f) })
+          ForEach([this.viewerRevision], (revision: number) => {
+            Viewer({ library: this.library!, frames: this.single.length ? this.single : this.frames,
+              initial: this.active, picks: this.selected, deleting: this.deleting,
+              onDelete: (item: Frame) => this.confirmDelete(item),
+              canLoad: this.search ? this.resultMore : !this.single.length && this.showingItems() && this.more,
+              loading: this.search ? this.resultLoading : this.loading,
+              onViewed: (key: string) => { this.viewedKey = key },
+              hinge: this.hinge, screenHeight: this.heightVp, screenWidth: this.widthVp,
+              continuous: this.tab === 1, onClose: () => this.dismiss(),
+              onNextPage: () => {
+                if (this.nextResults) {
+                  this.resultLoading = true
+                  this.nextResults()
+                } else if (!this.single.length && !this.search) this.load()
+              },
+              onToggle: (f: Frame) => this.toggle(f) })
+          }, (revision: number) => String(revision))
         }
         if (this.reauth) {
           ReauthSheet({

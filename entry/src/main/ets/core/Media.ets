@@ -253,6 +253,24 @@ export class Library {
     this.yearIndex.clear()
   }
 
+  forgetPhoto(item: Frame): void {
+    // Drop every cached size/version of this one photo, preserving the rest
+    // of the browsing cache and the independent backup history.
+    this.invalidatePages()
+    const prefix = '0:' + item.key() + ':'
+    for (const flight of Array.from(this.pending.values())) {
+      if (flight.key.startsWith(prefix)) this.cancelFlight(flight)
+    }
+    for (const key of Array.from(this.cache.keys())) {
+      if (!key.startsWith(prefix)) continue
+      discardAsync(this.cache.get(key) ?? '')
+      this.used = Math.max(0, this.used - (this.weights.get(key) ?? 0))
+      this.weights.delete(key)
+      this.cache.delete(key)
+    }
+    this.scheduleIndex()
+  }
+
   clearPreviews(): void {
     this.searches = []
     this.cacheEpoch++

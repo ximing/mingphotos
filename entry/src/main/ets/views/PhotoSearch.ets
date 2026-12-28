@@ -1,6 +1,6 @@
 import { SymbolGlyphModifier } from '@kit.ArkUI'
 import { EmptyPhotos } from './BrandArt'
-import { Frame, PhotoAlbum, isSessionExpired, merge, two } from '../core/Library'
+import { Frame, PhotoAlbum, isSessionExpired, merge, two, withoutPhoto } from '../core/Library'
 import { Library } from '../core/Media'
 import { SmartView, smartTitle } from '../core/Smart'
 import { NameHit, SearchQuery, searchMedia, searchNames } from '../core/Search'
@@ -21,6 +21,7 @@ export struct PhotoSearch {
   back: () => void = () => {}
   expired: () => void = () => {}
   @Prop returnKey: string = ''
+  @Prop @Watch('forgetResult') removed: Frame = new Frame()
   open: (frames: Frame[], index: number, more: boolean, next: () => void) => void = () => {}
   results: (frames: Frame[], more: boolean) => void = () => {}
   select: (hit: NameHit) => void = () => {}
@@ -66,6 +67,16 @@ export struct PhotoSearch {
     if (this.scope === 'mine' || this.scope === 'received') return '输入相册名称'
     if (this.scope !== 'media') return '输入' + smartTitle(this.scope) + '名称'
     return this.scoped() || this.library?.demo ? '文件名或日期' : '关键词或日期'
+  }
+
+  forgetResult(): void {
+    if (!this.removed.id) return
+    const remaining = withoutPhoto(this.frames, this.removed)
+    if (remaining.length === this.frames.length) return
+    ++this.generation
+    this.loading = false
+    this.cursor = Math.max(0, this.cursor - 1)
+    this.frames = remaining
   }
 
   private resetResults(): void {

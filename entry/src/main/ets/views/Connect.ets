@@ -146,7 +146,7 @@ export struct Connect {
               .height(46).margin({ top: this.layout.compact ? 0 : 5 }).flexShrink(0)
               .width(this.layout.paired ? '40%' : '100%').enabled(!this.busy).onClick(() => this.submit(true))
           }.width('100%').margin({ top: this.layout.compact ? 14 : 22, bottom: this.layout.paired ? 7 : 0 })
-          Text('浏览时只读。可在备份页选择要上传的照片。')
+          Text('删除群晖原片需单独确认，手机原件保留。')
             .fontSize(12).lineHeight(19).fontColor($r('app.color.text_muted')).textAlign(TextAlign.Center)
         }.width('100%').constraintSize({ maxWidth: this.layout.side ? 650 : 810 })
           .padding({ top: this.layout.compact ? 12 : 20, left: this.layout.inset, right: this.layout.inset,
