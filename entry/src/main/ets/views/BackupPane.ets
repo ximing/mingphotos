@@ -1,5 +1,6 @@
 import { sizeLabel } from '../core/Discovery'
 import { BackupQueue, BackupRow, TransferView } from '../core/Queue'
+import type { SavedDevice } from '../core/Recovery'
 import type { SyncMode } from '../core/Queue'
 import { AssetAlbum } from '../core/Asset'
 import { two } from '../core/Library'
@@ -58,7 +59,7 @@ struct HistoryList {
 
   private status(row: BackupRow): string {
     if (row.status === 'saved') return '已上传并校验'
-    if (row.status === 'skipped') return '曾核验'
+    if (row.status === 'skipped') return row.verifiedAt ? '曾核验' : '按记录跳过'
     if (row.status === 'missing') return '未找到副本，已跳过'
     if (row.status === 'excluded') return '本次不备份'
     if (row.status === 'failed') return '需重试'
@@ -164,9 +165,10 @@ export struct BackupPane {
   @State private mode: SyncMode = 'all'
   @State private tasks: boolean = false
   @State private videos: boolean = false
+  @State private chosenLog: string = ''
 
   private free(): boolean {
-    return ['idle', 'done', 'cancelled'].includes(this.state.phase)
+    return !this.state.logBusy && ['idle', 'done', 'cancelled'].includes(this.state.phase)
   }
 
   private title(): string {
@@ -191,7 +193,7 @@ export struct BackupPane {
 
   private rowLabel(row: BackupRow): string {
     if (row.status === 'saved') return '已校验'
-    if (row.status === 'skipped') return '曾备份'
+    if (row.status === 'skipped') return row.verifiedAt ? '曾备份' : '按记录跳过'
     if (row.status === 'missing') return '未找到副本，已跳过'
     if (row.status === 'failed') return '需重试'
     if (this.state.prior) return '待核对'
@@ -383,7 +385,7 @@ export struct BackupPane {
         if (this.state.total && this.state.phase !== 'ready') {
           Row() {
             this.stat('已上传', 0)
-            this.stat('已有副本', 1)
+            this.stat('已跳过', 1)
             this.stat('需重试', 2)
             this.stat('已发现', 3)
           }.width('100%').padding({top: 14, bottom: 14}).borderRadius(14).backgroundColor($r('app.color.bg_surface_muted'))
@@ -416,7 +418,12 @@ export struct BackupPane {
             '确认补传会把未找到的原件重新上传，包括你在群晖删除的照片。' :
             '手动核对不会上传。需要恢复已删除的照片时，请核对后再确认补传。')
         }
-        if (this.free()) {
+        if (this.state.logBusy) {
+          this.hint('正在处理群晖记录，请保持应用在前台。')
+        } else if (this.free()) {
+          if (!this.demo && !this.state.logName && !this.state.historyCount) {
+            this.hint('重装后，请先在「群晖去重记录」里找回旧记录，再开始备份。')
+          }
           this.primary(() => this.demo ? '选择 3 项演示素材' : '从图库选择照片和视频', () => this.pick())
           if (!this.demo) { this.secondary(() => '只选动态照片', () => this.pick(true)) }
         } else if (this.state.phase === 'checking') {
@@ -448,6 +455,72 @@ export struct BackupPane {
     }.padding(19).borderRadius(22).backgroundColor($r('app.color.bg_surface')).width('100%').alignItems(HorizontalAlign.Start)
   }
 
+  private logTime(time: number): string {
+    if (!time) return '暂无同步时间'
+    const date = new Date(time)
+    return date.getFullYear() + '-' + two(date.getMonth() + 1) + '-' + two(date.getDate()) +
+      '  ' + two(date.getHours()) + ':' + two(date.getMinutes())
+  }
+
+  @Builder
+  recordSettings() {
+    Row() {
+      Text('群晖去重记录').fontColor($r('app.color.text_primary')).fontSize(17).fontWeight(FontWeight.Bold).layoutWeight(1)
+      Text(this.state.logEnabled ? '已开启' : this.state.logName ? '已暂停' : '未开启')
+        .fontColor($r('app.color.brand_text')).fontSize(13)
+    }.width('100%')
+    if (this.state.logName) {
+      this.hint(() => this.state.logName + '  ·  本机 ' + this.state.logCount + ' 条')
+      if (this.state.logUpdated) { this.hint(() => '上次同步  ' + this.logTime(this.state.logUpdated)) }
+    } else {
+      this.hint('在 /home/yingri 保存设备型号、随机编号和文件指纹。重装后可接续，不含照片和文件名。')
+    }
+    if (this.state.logBusy) {
+      LoadingProgress().width(28).height(28).color($r('app.color.brand_accent'))
+    } else {
+      if (this.state.logMessage) { this.hint(() => this.state.logMessage) }
+      if (this.free()) {
+        if (this.state.logName) {
+          if (this.state.logEnabled) {
+            this.secondary(() => '立即同步记录', () => this.queue?.manageLog('save'))
+            this.secondary(() => '暂停保存记录', () => this.queue?.manageLog('disable'))
+          } else {
+            this.secondary(() => '继续保存记录', () => this.queue?.manageLog('enable'))
+          }
+        } else {
+          this.secondary(() => this.state.devices.length ? '刷新设备列表' : '找回旧设备记录', () => {
+            this.chosenLog = ''
+            this.queue?.manageLog('list')
+          })
+          ForEach(this.state.devices, (device: SavedDevice) => {
+            Column({space: 6}) {
+              Row({space: 6}) {
+                Text(device.label).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.brand_text')).layoutWeight(1)
+                if (this.chosenLog === device.id) {
+                  Text('已选').fontSize(12).fontColor($r('app.color.brand_on_accent')).padding({left: 8, right: 8, top: 3, bottom: 3})
+                    .borderRadius(10).backgroundColor($r('app.color.brand_accent'))
+                }
+              }.width('100%')
+              Text(this.logTime(device.updated)).fontSize(13).fontColor($r('app.color.text_muted')).width('100%')
+            }.width('100%').padding(12).borderRadius(12)
+              .backgroundColor(this.chosenLog === device.id ? $r('app.color.bg_chip_active') : $r('app.color.bg_surface_soft'))
+              .onClick(() => { this.chosenLog = device.id })
+          }, (device: SavedDevice) => device.id + '-' + device.updated)
+          if (this.chosenLog) {
+            this.hint('请确认是原设备。接续后会合并跳过记录并继续保存，不会开启相册自动备份。')
+            this.primary(() => '确认接续 · ' + this.chosenLog.slice(-8), () => {
+              this.queue?.manageLog('restore', this.chosenLog)
+              this.chosenLog = ''
+            })
+            this.secondary(() => '取消选择', () => { this.chosenLog = '' })
+          } else {
+            this.secondary(() => '为本机新建记录', () => this.queue?.manageLog('enable'))
+          }
+        }
+      }
+    }
+  }
+
   @Builder
   settings() {
     Column({space: 13}) {
@@ -459,6 +532,10 @@ export struct BackupPane {
       if (this.state.wifi) { this.hint('开始每个文件前先检查 Wi-Fi。') }
       else { this.hint('允许使用移动数据，视频可能消耗较多流量。') }
       Divider().color($r('app.color.divider'))
+      if (!this.demo) {
+        this.recordSettings()
+        Divider().color($r('app.color.divider'))
+      }
       if (!this.albumsEnabled) {
         Text('系统选择器').fontSize(17).fontColor($r('app.color.text_primary')).fontWeight(FontWeight.Bold)
         this.hint('每次最多选 50 项。只读取你选中的内容，动态照片和配套短片会一起备份。')

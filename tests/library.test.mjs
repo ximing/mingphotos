@@ -335,6 +335,21 @@ test('on-disk cache, motion demo, widget opt-in, switching accounts and logout',
   await assert.rejects(()=>app.obtain(photo,'xl'),/关闭/)
 })
 
+test('record downloads stay on the signed-in server and stop immediately on overflow',async()=>{
+  const wire=new Wire('example.test:5001','10.0.0.2')
+  const payload=Buffer.alloc(100,7)
+  respond=req=>{
+    assert.equal(req.method,'POST')
+    assert.equal(req.url.href,'https://example.test:5001/webapi/entry.cgi')
+    assert.equal(req.content,'method=download')
+    return {statusCode:200,body:buffer(payload)}
+  }
+  assert.deepEqual(Buffer.from(await wire.recordFile({},'method=download',100)),payload)
+  await assert.rejects(wire.recordFile({},'method=download',99),/大小异常/)
+  assert.equal(sent.at(-1).cancelled,true)
+  wire.close()
+})
+
 test('a NAS ignoring Range cannot send an unbounded movie into the player buffer', async()=>{
   const wire=new Wire('example.test:5001','10.0.0.2')
   const url='https://example.test:5001/webapi/entry.cgi?method=streaming'

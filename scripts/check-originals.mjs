@@ -17,7 +17,7 @@ const endpoints = new Set([
   'SYNO.Foto.Browse.Person', 'SYNO.FotoTeam.Browse.Person',
   'SYNO.Foto.Browse.Geocoding', 'SYNO.FotoTeam.Browse.Geocoding',
   'SYNO.Foto.Browse.GeneralTag', 'SYNO.FotoTeam.Browse.GeneralTag',
-  'SYNO.FileStation.List', 'SYNO.FileStation.MD5', 'SYNO.FileStation.Upload'
+  'SYNO.FileStation.List', 'SYNO.FileStation.MD5', 'SYNO.FileStation.Upload', 'SYNO.FileStation.Download'
 ])
 const readMethods = new Set([
   'login', 'logout', 'get', 'list', 'list_with_filter', 'download', 'streaming',
@@ -44,8 +44,13 @@ export function checkSource(file, text) {
   }
 
   const upload = file === 'core/Upload.ts'
+  const records = file === 'core/RecordFiles.ets'
+  if (file === 'core/Recovery.ts' && !/^export const recordRoot = '\/home\/yingri'\s*$/m.test(code)) {
+    reject('设备记录目录已改变')
+  }
   for (const [api] of code.matchAll(/\bSYNO\.[\w.]+/gi)) {
-    if (!endpoints.has(api) || (!upload && api === 'SYNO.FileStation.Upload')) reject('未审核的 NAS 接口 ' + api)
+    if (!endpoints.has(api) || (!upload && !records && api === 'SYNO.FileStation.Upload') ||
+      (!records && api === 'SYNO.FileStation.Download')) reject('未审核的 NAS 接口 ' + api)
   }
   // Object literals, bracket/dot assignments and query strings. The item
   // browser currently has exactly one conditional method selection.
@@ -53,7 +58,7 @@ export function checkSource(file, text) {
   for (const match of requests.matchAll(/\bmethod\b(?:['"`]\s*\]?)?\s*[:=]\s*/gi)) {
     const value = requests.slice(match.index + match[0].length)
     const method = /^(['"`])(\w+)\1(?!\s*\+)/.exec(value)?.[2]
-    if (!readMethods.has(method) && !(upload && method === 'upload')) reject('未审核的 NAS 请求方法')
+    if (!readMethods.has(method) && !((upload || records) && method === 'upload')) reject('未审核的 NAS 请求方法')
   }
   if (/['"`](?:DELETE|PUT|PATCH|MOVE|COPY)['"`]|\b(?:session|wire|client|http)\s*\.\s*(?:delete|put|patch|move)\s*\(/i.test(code)) {
     reject('不允许修改原件的 HTTP 请求')
@@ -69,6 +74,18 @@ export function checkSource(file, text) {
       "path:folder,create_parents:'true',overwrite:'false',mtime:String(takenMs),crtime:String(takenMs)"
     if (args !== allowed || !/\bBACKUP_ROOT\s*=\s*'\/home\/Photos\/MobileBackup\/映日'(?!\s*\+)/.test(code)) {
       reject('原件上传目录或防覆盖参数已改变')
+    }
+    rest = code.replace(form, '')
+  }
+  if (records) {
+    const form = /const\s+fields\s*:[^={]+=\s*\{([^{}]+)\}\s*const\s+reply\s*=\s*await\s+station\.send\(\s*fields\s*,\s*name\s*\)/
+    const args = form.exec(code)?.[1].replace(/'[^']*'|\s+/g, token => token.trim())
+    if (args !== "'api':'SYNO.FileStation.Upload','version':'2','method':'upload','path':path,'create_parents':'true','overwrite':'false'" ||
+      !/^    const path = folder\(id\)$/m.test(code) ||
+      !/^  if \(!validDevice\(id\)\) throw new Error\([^\n]+\)\s+return recordRoot \+ '\/' \+ id$/m.test(code) ||
+      !code.includes('if (!validPart(name) || bytes.length > maxRecordBytes) throw') ||
+      !code.includes("path: JSON.stringify([folder(id) + '/' + name])")) {
+      reject('设备记录上传目录或防覆盖参数已改变')
     }
     rest = code.replace(form, '')
   }
@@ -97,7 +114,7 @@ export function checkOriginals() {
   checkSource('module.json5', readFileSync(join(main, 'module.json5'), 'utf8'))
   const dir = join(main, 'ets')
   const files = readdirSync(dir, { recursive: true }).filter(file => /\.(?:ets|ts|m?js)$/.test(file))
-  for (const required of ['core/Upload.ts', 'core/Phone.ets']) {
+  for (const required of ['core/Upload.ts', 'core/Phone.ets', 'core/RecordFiles.ets', 'core/Recovery.ts']) {
     if (!files.includes(required)) throw new Error('缺少原件检查目标 ' + required)
   }
   for (const file of files) checkSource(file, readFileSync(join(dir, file), 'utf8'))

@@ -1,3 +1,4 @@
+import type { Recovery, SavedDevice } from './Recovery'
 import type { VerifiedCopy } from './Sync'
 import type { AssetAlbum, AssetFile, AssetRef } from './Asset'
 
@@ -94,7 +95,7 @@ export interface HistoryIndex {
 export interface BackupHistory {
   index?: HistoryIndex
   read?(): BackupRow[]
-  append(row: BackupRow): void
+  append(row: BackupRow, content?: string): void
 }
 
 // Only a completed album pass advances the checkpoint. Temporary picker URIs
@@ -137,6 +138,13 @@ export class TransferView {
   skipped: number = 0
   known: number = 0
   historyCount: number = 0
+  logBusy: boolean = false
+  logName: string = ''
+  logUpdated: number = 0
+  logCount: number = 0
+  logEnabled: boolean = false
+  logMessage: string = ''
+  devices: SavedDevice[] = []
   albumUri: string = ''
   rule: string = 'resume'
   currentKey: string = ''
@@ -174,6 +182,7 @@ export interface Reconciler {
 export interface BackupPort {
   sync?: Reconciler
   history?: BackupHistory
+  recovery?: Recovery
   pick(moving: boolean): Promise<AssetRef[]>
   albums(): Promise<AssetAlbum[]>
   scan(uri: string, offset: number, limit: number): Promise<AssetRef[]>
@@ -222,6 +231,7 @@ export class BackupQueue {
   private view: TransferView = new TransferView()
   private alive: boolean = true
   private visible: boolean = true
+  private logBusy: boolean = false
   private confirmed: boolean = false
   private pausing: boolean = false
   private blocked: boolean = false
@@ -276,6 +286,7 @@ export class BackupQueue {
           this.records.set(row.key, row)
         }
       }
+      let importedReceipt = false
       // Upgrade the last legacy receipt. A pending row or a partial live
       // pair is never evidence that a revision reached the NAS.
       for (const value of config.manual) {
@@ -287,10 +298,11 @@ export class BackupQueue {
         if (confirmed) this.reconcile(value, confirmed)
         else {
           const row = verifiedRow(value)
-          if (row) this.record(row)
+          if (row) { this.record(row); importedReceipt = true }
           else if (value.status === 'missing') this.clearReceipt(value)
         }
       }
+      if (importedReceipt) this.port.recovery?.refresh()
     } catch (_) {
       if (this.catalog) throw new Error('未能读取备份记录，请检查本机存储后重试')
       this.view.message = '本机备份记录读取不完整，未确认的文件将重新核对。'
@@ -395,9 +407,9 @@ export class BackupQueue {
     this.revision++
   }
 
-  private record(row: BackupRow): void {
+  private record(row: BackupRow, files: AssetFile[] = []): void {
     try {
-      this.port.history?.append(row)
+      this.port.history?.append(row, this.port.recovery?.fingerprint(files, row.moving))
     } catch (_) {
       throw new Error('群晖已校验，本机无法保存备份记录。请检查存储空间后重试。')
     }
@@ -423,6 +435,16 @@ export class BackupQueue {
     const s = this.view
     const snap = new TransferView()
     snap.phase = s.phase
+    const log = this.port.recovery
+    if (log) {
+      snap.logBusy = this.logBusy
+      snap.logName = log.label()
+      snap.logEnabled = log.log.enabled
+      snap.logUpdated = log.log.updated
+      snap.logCount = log.log.count
+      snap.logMessage = log.notice
+      snap.devices = log.choices.slice()
+    }
     snap.itemFailed = s.phase === 'failed' && !!s.currentKey
     snap.message = s.message
     snap.current = s.current
@@ -475,12 +497,61 @@ export class BackupQueue {
   }
 
   private free(): boolean {
-    return this.alive && ['idle', 'done', 'cancelled'].includes(this.view.phase)
+    return this.alive && !this.logBusy && ['idle', 'done', 'cancelled'].includes(this.view.phase)
+  }
+
+  private mayLog(): boolean {
+    return this.alive && this.visible && (!this.cfg.wifi || this.port.wireless())
+  }
+
+  private async flushLog(): Promise<void> {
+    const log = this.port.recovery
+    if (!log?.log.enabled || !this.alive) return
+    try {
+      await log.flush(() => this.mayLog())
+    } catch (_) {
+      if (this.alive) { try { log.refresh() } catch (_) {} }
+      log.notice = '记录未同步到群晖，本机进度已保留。请检查网络和 File Station 权限后重试。'
+    }
+  }
+
+  async manageLog(action: string, id: string = ''): Promise<void> {
+    const log = this.port.recovery
+    if (!log || !this.free()) return
+    this.logBusy = true
+    this.show()
+    try {
+      if (action === 'disable') log.enable(false)
+      else if (action === 'list' || action === 'restore') {
+        if (!this.mayLog()) throw new Error('请连接 Wi-Fi 或调整网络设置后重试')
+        if (action === 'list') await log.discover(() => this.mayLog())
+        else {
+          await log.restore(id, () => this.mayLog())
+          this.revision++
+        }
+      } else if (action === 'enable' || action === 'save') {
+        if (action === 'enable') log.enable(true)
+        await this.flushLog()
+      }
+    } catch (err) {
+      log.notice = (err as Error).message || '无法处理群晖记录，请稍后重试'
+    } finally {
+      this.logBusy = false
+      this.show()
+    }
+  }
+
+  private async saveAfterBatch(): Promise<void> {
+    if (!this.alive || !this.port.recovery?.log.enabled) return
+    this.logBusy = true
+    this.show()
+    try { await this.flushLog() }
+    finally { this.logBusy = false }
   }
 
   // Automatic checks never open a permission dialog.
   check(): void {
-    if (this.closingAuto) return
+    if (this.closingAuto || this.logBusy) return
     if (this.cfg.initializing && !this.startingBaseline && this.cfg.automatic) {
       this.view.message = '上次未能记录新增起点，请重新选择相册和备份方式。'
       this.show()
@@ -597,7 +668,7 @@ export class BackupQueue {
           if (!waiting.every((w: BackupRow) => this.seen.has(w.key)) ||
             !rows.every((r: BackupRow, i: number) => this.cfg.manual.some((w: BackupRow) =>
               w.key === r.key && w.name === r.name && w.moving === r.moving && w.bytes === r.bytes &&
-              (pending(w) || !!this.completed(this.page[i]))))) {
+              (pending(w) || !!this.completed(this.page[i]) || this.batch.legacy.has(r.key))))) {
             throw new Error('与上次未完成清单不一致，未上传。请按明细重选，或另建一批备份。')
           }
         }
@@ -707,13 +778,22 @@ export class BackupQueue {
             row.status = 'skipped'
             const receipt = verifiedRow(row)
             if (!receipt) throw new Error('未能核对全部资源，请重试')
-            this.record(receipt)
+            this.record(receipt, files)
             this.remember(item, receipt)
             state.rows[i] = row
             state.known++
             state.recognized++
             state.skipped++
-          } else this.invalidate(item)
+          } else {
+            // If a new URI points to a previously protected original, retain
+            // the protection even if the user cancels this explicit repair.
+            if (!this.completed(item) && !this.batch.legacy.has(item.key) && !this.missing.has(item.key) &&
+              await this.port.recovery?.match(item.key, files, item.isMoving, () => this.alive)) {
+              this.batch.legacy.add(item.key)
+            }
+            if (!this.canInspect()) throw new Error(stopped)
+            this.invalidate(item)
+          }
         } finally { this.port.release(files) }
       }
       if (!this.canInspect()) throw new Error(stopped)
@@ -729,6 +809,13 @@ export class BackupQueue {
     } finally {
       sync.finish?.()
       if (this.alive) {
+        const log = this.port.recovery
+        if (log?.log.enabled) {
+          try {
+            log.refresh()
+            if (log.log.pending) log.notice = '本机有待同步记录，确认完成后保存到群晖。'
+          } catch (_) { log.notice = '暂时无法读取同步状态' }
+        }
         state.selectedBytes = 0
         state.unknownSize = false
         for (const row of state.rows) {
@@ -835,7 +922,7 @@ export class BackupQueue {
   }
 
   cancel(): void {
-    if (!this.alive || ['running','picking','checking'].includes(this.view.phase)) return
+    if (this.logBusy || !this.alive || ['running','picking','checking'].includes(this.view.phase)) return
     if (this.scanning && this.cfg.automatic && this.view.phase !== 'done') {
       if (!this.stopAutomatic()) return
     }
@@ -980,6 +1067,23 @@ export class BackupQueue {
     this.complete = pending.length === 0
   }
 
+  private async prepareIndex(): Promise<boolean> {
+    if (!this.port.sync || this.indexed) return true
+    this.view.current = ''
+    this.view.currentKey = ''
+    this.view.activity = ''
+    this.view.percent = 0
+    this.indexed = await this.port.sync.scan(this.cursor ? this.page.slice(this.cursor) : this.page, (n: number) => {
+      if (this.wait()) return false
+      this.view.status = '正在核对群晖个人空间  ·  已扫描 ' + n + ' 项'
+      this.show()
+      return true
+    })
+    if (this.wait()) return false
+    if (!this.indexed) throw new Error('群晖索引核对中断，请重试')
+    return true
+  }
+
   private async transfer(item: AssetRef, usePreview: boolean): Promise<boolean> {
     this.view.current = item.name
     this.view.currentKey = item.key
@@ -997,6 +1101,22 @@ export class BackupQueue {
       if (files.length < 1 || (item.isMoving && files.length < 2)) throw new Error('动态照片缺少配套文件，未写入')
       const pair = files.length === 2 ? files[0].hash + files[1].hash : ''
       if (this.wait()) return false
+      const log = this.port.recovery
+      if (log && !this.view.inspected && await log.match(item.key, files, item.isMoving, () => this.alive)) {
+        if (!this.alive) return false
+        row.status = 'skipped'
+        this.view.skipped++
+        this.view.currentKey = ''
+        this.view.activity = ''
+        this.view.percent = 100
+        this.view.recent = ['按内容跳过  ·  ' + item.name].concat(this.view.recent).slice(0, 5)
+        this.revision++
+        return true
+      }
+      if (this.wait() || !await this.prepareIndex()) return false
+      this.view.current = item.name
+      this.view.currentKey = item.key
+      this.view.activity = '核对中'
       const copy = usePreview ? undefined : await this.port.sync?.find(item, files)
       if (this.wait()) return false
       let skipped = true
@@ -1031,7 +1151,7 @@ export class BackupQueue {
       row.pass = this.scanning ? this.cfg.pass : ''
       const receipt = verifiedRow(row)
       if (receipt) {
-        this.record(receipt)
+        this.record(receipt, files)
         this.remember(item, receipt)
       }
       else if (this.port.history) throw new Error('未能记录全部已校验的目标文件，请重试')
@@ -1047,7 +1167,7 @@ export class BackupQueue {
   }
 
   skipFailed(): void {
-    if (!this.alive || this.view.phase !== 'failed' || this.cursor >= this.page.length || !this.view.currentKey) return
+    if (this.logBusy || !this.alive || this.view.phase !== 'failed' || this.cursor >= this.page.length || !this.view.currentKey) return
     const dropped = this.page[this.cursor]
     if (!dropped) return
     this.cursor++
@@ -1073,7 +1193,7 @@ export class BackupQueue {
   }
 
   async run(onlyFailedItem: boolean = false): Promise<void> {
-    if (!this.alive || this.closingAuto || !['ready', 'paused', 'failed'].includes(this.view.phase)) return
+    if (this.logBusy || !this.alive || this.closingAuto || !['ready', 'paused', 'failed'].includes(this.view.phase)) return
     const capturing = this.scanning && this.cfg.initializing
     const keepQueue = this.resumeAfterSkip
     this.resumeAfterSkip = false
@@ -1085,6 +1205,7 @@ export class BackupQueue {
         this.view.phase = 'done'
         this.view.status = ''
         this.view.message = '已按本机记录跳过所选版本，未上传'
+        await this.saveAfterBatch()
         this.show()
         return
       }
@@ -1137,20 +1258,8 @@ export class BackupQueue {
           if (this.view.phase !== 'running') return
           continue
         }
-        if (this.port.sync && !this.indexed) {
-          this.view.current = ''
-          this.view.currentKey = ''
-          this.view.activity = ''
-          this.view.percent = 0
-          this.indexed = await this.port.sync.scan(this.cursor ? this.page.slice(this.cursor) : this.page, (n: number) => {
-            if (this.wait()) return false
-            this.view.status = '正在核对群晖个人空间  ·  已扫描 ' + n + ' 项'
-            this.show()
-            return true
-          })
-          if (this.wait()) return
-          if (!this.indexed) throw new Error('群晖索引核对中断，请重试')
-        }
+        // Local fingerprints must get first refusal before listing Photos.
+        if (!this.port.recovery && !await this.prepareIndex()) return
         const next = this.page[this.cursor]
         if (!await this.transfer(next, usePreview)) return
         if (this.scanning && !this.catalog) this.verified.add(next.key)
@@ -1243,6 +1352,10 @@ export class BackupQueue {
         this.snapshot = undefined
         this.verified.clear()
         this.baseline.clear()
+      }
+      if (!capturing && (this.view.phase === 'done' || this.view.phase === 'failed')) await this.saveAfterBatch()
+      else if (this.alive && this.port.recovery?.log.enabled && this.view.phase === 'paused') {
+        this.port.recovery.notice = '任务暂停，已完成的记录将在继续备份后同步。'
       }
     }
     this.show()

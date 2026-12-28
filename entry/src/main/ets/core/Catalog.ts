@@ -1,5 +1,6 @@
 import { BackupConfig, BackupRow, HistoryBatch, forOwner, verifiedRow } from './Queue'
 import type { BackupHistory, HistoryIndex } from './Queue'
+import type { Ledger, DeviceLog, RevisionPrint } from './Recovery'
 import type { PhotoRow } from './Library'
 import type { TimeWindow } from './Discovery'
 import type { CandidateStore } from './Sync'
@@ -79,7 +80,7 @@ function imported(value: BackupRow): BackupRow | undefined {
 
 // One active owner per sandbox, just like the previous owner-scoped stores.
 // An account switch is confirmed by selectAddress before replacing any data.
-export class BackupCatalog implements BackupHistory, HistoryIndex, CandidateStore {
+export class BackupCatalog implements BackupHistory, HistoryIndex, CandidateStore, Ledger {
   private db: CatalogSql
   private owner: string = ''
   private lastPath: string = ''
@@ -99,6 +100,12 @@ export class BackupCatalog implements BackupHistory, HistoryIndex, CandidateStor
       'folder INTEGER,stamp INTEGER,bytes INTEGER,kind TEXT,cache TEXT,seen INTEGER)', [])
     db.run('CREATE INDEX IF NOT EXISTS candidate_names ON personal(name)', [])
     db.run('CREATE INDEX IF NOT EXISTS candidate_days ON personal(stamp)', [])
+    db.run('CREATE TABLE IF NOT EXISTS log_settings (id INTEGER PRIMARY KEY,device TEXT,enabled INTEGER,updated INTEGER)', [])
+    db.run('CREATE TABLE IF NOT EXISTS prints (rev BLOB PRIMARY KEY,body BLOB,dirty INTEGER)', [])
+    db.run('CREATE INDEX IF NOT EXISTS by_body ON prints(substr(body,1,8))', [])
+    db.run('CREATE INDEX IF NOT EXISTS by_legacy ON prints(length(body)) WHERE length(body)=16', [])
+    db.run('CREATE INDEX IF NOT EXISTS by_dirty ON prints(dirty) WHERE dirty=1', [])
+    db.run('CREATE TABLE IF NOT EXISTS incoming_prints (rev BLOB PRIMARY KEY,body BLOB) WITHOUT ROWID', [])
   }
 
   previousOwner(): string {
@@ -125,6 +132,9 @@ export class BackupCatalog implements BackupHistory, HistoryIndex, CandidateStor
         this.db.run('DELETE FROM directories', [])
         this.db.run('DELETE FROM membership', [])
         this.db.run('DELETE FROM personal', [])
+        this.db.run('DELETE FROM prints', [])
+        this.db.run('DELETE FROM incoming_prints', [])
+        this.db.run('DELETE FROM log_settings', [])
         let lines = 0
         while (next) {
           const line = next()
@@ -207,11 +217,26 @@ export class BackupCatalog implements BackupHistory, HistoryIndex, CandidateStor
       targets, row.verifiedAt, row.checksum ? binary(row.checksum) : null, row.version, row.pass, directory])
   }
 
-  append(row: BackupRow): void {
+  append(row: BackupRow, content?: string): void {
     const valid = imported(row)
     if (!valid) throw new Error('备份校验不完整，进度未更新')
     const old = this.db.rows('SELECT status FROM receipts WHERE rev=?', [storedKey(valid.key)])[0]
-    this.write(valid)
+    if (content !== undefined && /^[a-f0-9]{64}$/.test(valid.key) && valid.status !== 'missing') {
+      this.db.begin()
+      try {
+        this.write(valid)
+        if (content) this.savePrint(valid.key, content)
+        else {
+          const oldSum = !valid.moving && valid.checksum ? binary(valid.checksum) : null
+          this.db.run('INSERT OR IGNORE INTO prints (rev,body,dirty) VALUES (?,?,1)', [binary(valid.key), oldSum])
+        }
+        this.db.commit()
+      } catch (err) {
+        this.lastPath = ''
+        this.db.rollback()
+        throw err as Error
+      }
+    } else this.write(valid)
     const before = old && old[0] !== 'missing' ? 1 : 0
     this.total += (valid.status === 'missing' ? 0 : 1) - before
   }
@@ -234,11 +259,114 @@ export class BackupCatalog implements BackupHistory, HistoryIndex, CandidateStor
         else result.records.set(row.key, row)
       }
     }
-    for (const pair of this.db.rows('SELECT ' + revision + ',excluded FROM membership' + clause, args)) {
+    const flags = 'SELECT ' + revision + ',excluded FROM membership' + clause +
+      ' UNION ALL SELECT lower(hex(rev)),0 FROM prints' + clause
+    for (const pair of this.db.rows(flags, args.concat(args))) {
       if (pair[1] === '1') result.excluded.add(pair[0])
       else result.legacy.add(pair[0])
     }
     return result
+  }
+
+  // The private device binding and log are scoped to the same owner as
+  // receipts. On upgrade, only ordinary photos/videos have a complete old
+  // digest. A motion photo with no clip digest can match by revision only.
+  deviceLog(): DeviceLog {
+    const state = this.db.rows('SELECT device,enabled,updated FROM log_settings WHERE id=1', [])[0]
+    if (!state) {
+      this.db.begin()
+      try {
+        this.db.run('INSERT OR IGNORE INTO prints (rev,body,dirty) SELECT rev,' +
+          'CASE WHEN moving=0 AND length(digest)=16 THEN digest ELSE NULL END,1 FROM receipts ' +
+          "WHERE typeof(rev)='blob' AND length(rev)=32", [])
+        this.db.run("INSERT INTO log_settings VALUES (1,'',0,0)", [])
+        this.db.commit()
+      } catch (err) {
+        this.db.rollback()
+        throw err as Error
+      }
+    }
+    const count = Number(this.db.rows('SELECT COUNT(*) FROM prints', [])[0][0])
+    const pending = !!this.db.rows('SELECT 1 FROM prints WHERE dirty=1 LIMIT 1', [])[0]
+    return {id: state?.[0] ?? '', enabled: state?.[1] === '1', updated: Number(state?.[2] ?? '0'), count: count, pending:pending}
+  }
+
+  bindLog(id: string, enabled: boolean): void {
+    this.db.run('UPDATE log_settings SET device=?,enabled=? WHERE id=1', [id, enabled ? 1 : 0])
+  }
+
+  savePrint(rev: string, body: string): void {
+    if (!/^[a-f0-9]{64}$/.test(rev) || !/^([a-f0-9]{64}){1,2}$/.test(body)) throw new Error('备份指纹不完整')
+    this.db.run('INSERT INTO prints (rev,body,dirty) VALUES (?,?,1) ON CONFLICT(rev) DO UPDATE SET ' +
+      'body=excluded.body,dirty=1 WHERE prints.body IS NOT excluded.body', [binary(rev), binary(body)])
+  }
+
+  hasOldPrints(): boolean {
+    return !!this.db.rows('SELECT 1 FROM prints WHERE length(body)=16 LIMIT 1', [])[0]
+  }
+
+  hasPrint(body: string): boolean {
+    const raw = binary(body)
+    return !!this.db.rows('SELECT 1 FROM prints WHERE substr(body,1,8)=? AND body=? LIMIT 1', [raw.slice(0,8), raw])[0]
+  }
+
+  unsent(limit: number): RevisionPrint[] {
+    return this.db.rows('SELECT lower(hex(rev)),lower(hex(body)) FROM prints WHERE dirty=1 ORDER BY rowid LIMIT ?',
+      [limit]).map((r: string[]): RevisionPrint => { return {revision:r[0], content:r[1]} })
+  }
+
+  sent(count: number, updated: number): void {
+    this.db.begin()
+    try {
+      // The queue serializes uploads and log changes. Only advance the
+      // submitted prefix after File Station has acknowledged that part.
+      this.db.run('UPDATE prints SET dirty=0 WHERE rowid IN (SELECT rowid FROM prints WHERE dirty=1 ORDER BY rowid LIMIT ?)', [count])
+      this.db.run('UPDATE log_settings SET updated=? WHERE id=1', [updated])
+      this.db.commit()
+    } catch (err) {
+      this.db.rollback()
+      throw err as Error
+    }
+  }
+
+  discardPrints(): void {
+    this.db.run('DELETE FROM incoming_prints', [])
+  }
+
+  stagePrints(rows: RevisionPrint[]): void {
+    this.db.begin()
+    try {
+      for (let i = 0; i < rows.length; i += 200) {
+        const args: SqlArg[] = []
+        for (const row of rows.slice(i, i + 200)) {
+          args.push(binary(row.revision), row.content ? binary(row.content) : null)
+        }
+        this.db.run('INSERT INTO incoming_prints (rev,body) VALUES ' + '(?,?),'.repeat(args.length / 2).slice(0,-1) +
+          ' ON CONFLICT(rev) DO UPDATE SET body=excluded.body WHERE coalesce(length(excluded.body),0) > ' +
+          'coalesce(length(incoming_prints.body),0)', args)
+      }
+      this.db.commit()
+    } catch (err) {
+      this.db.rollback()
+      throw err as Error
+    }
+  }
+
+  acceptPrints(id: string, updated: number): void {
+    this.db.begin()
+    try {
+      // Prefer a complete fingerprint over an older version-only entry.
+      // A matching local entry is already present on this device's NAS log.
+      this.db.run('INSERT INTO prints (rev,body,dirty) SELECT rev,body,0 FROM incoming_prints WHERE true ' +
+        'ON CONFLICT(rev) DO UPDATE SET body=excluded.body,dirty=0 WHERE prints.body IS excluded.body OR ' +
+        'coalesce(length(excluded.body),0)>coalesce(length(prints.body),0)', [])
+      this.db.run('UPDATE log_settings SET device=?,enabled=1,updated=? WHERE id=1', [id,updated])
+      this.discardPrints()
+      this.db.commit()
+    } catch (err) {
+      this.db.rollback()
+      throw err as Error
+    }
   }
 
   count(query: string): number {

@@ -1,0 +1,226 @@
+import type { AssetFile } from './Asset'
+
+// Only fingerprints of previously completed revisions can enter this log.
+// A restored match is a skip decision, never proof of a current remote path.
+export interface RevisionPrint {
+  revision: string
+  content: string
+}
+
+export interface DeviceLog {
+  id: string
+  enabled: boolean
+  updated: number
+  count: number
+  pending: boolean
+}
+
+export interface SavedDevice {
+  id: string
+  label: string
+  updated: number
+}
+
+export interface Ledger {
+  deviceLog(): DeviceLog
+  bindLog(id: string, enabled: boolean): void
+  unsent(limit: number): RevisionPrint[]
+  sent(count: number, updated: number): void
+  stagePrints(rows: RevisionPrint[]): void
+  discardPrints(): void
+  acceptPrints(id: string, updated: number): void
+  hasPrint(body: string): boolean
+  hasOldPrints(): boolean
+  savePrint(rev: string, body: string): void
+}
+
+export interface RecordFiles {
+  newId(): string
+  devices(active: () => boolean): Promise<SavedDevice[]>
+  parts(id: string, active: () => boolean): Promise<string[]>
+  put(id: string, bytes: Uint8Array, time: number): Promise<void>
+  read(id: string, part: string): Promise<Uint8Array>
+  legacyDigest(file: AssetFile): Promise<string>
+}
+
+export const recordRoot = '/home/yingri'
+export const recordsPerFile = 4096
+const header = 22
+export const maxRecordBytes = header + recordsPerFile * 97
+
+export function validDevice(id: string): boolean {
+  return /^yr-[A-Za-z0-9_]{1,32}-[0-9a-f]{32}$/.test(id)
+}
+
+export function deviceLabel(id: string): string {
+  return validDevice(id) ? id.slice(3, -33).replace(/_/g, ' ') + ' · ' + id.slice(-8) : ''
+}
+
+export function validPart(name: string): boolean {
+  return /^yr1-[0-9]{13}-[0-9a-f]{64}\.dat$/.test(name)
+}
+
+export function contentPrint(files: AssetFile[], moving: boolean): string {
+  if (files.length !== (moving ? 2 : 1) || files.some((f: AssetFile) => !/^[0-9a-f]{64}$/.test(f.hash))) return ''
+  return files[0].hash + (moving ? files[1].hash : '')
+}
+
+function putHex(out: Uint8Array, start: number, hex: string): number {
+  for (let i = 0; i < hex.length; i += 2) out[start++] = parseInt(hex.slice(i, i + 2), 16)
+  return start
+}
+
+function hexAt(data: Uint8Array, start: number, length: number): string {
+  let value = ''
+  for (let i = start; i < start + length; i++) value += data[i].toString(16).padStart(2, '0')
+  return value
+}
+
+function invalid(): Error { return new Error('群晖记录不完整或设备不匹配，本机记录未改变') }
+
+// Header YR01, device UUID, big-endian count. A body is absent (old
+// receipt), a legacy whole-file digest, SHA-256, or two ordered SHA-256s.
+export function encodePrints(id: string, rows: RevisionPrint[]): Uint8Array {
+  if (!validDevice(id) || rows.length < 1 || rows.length > recordsPerFile) throw invalid()
+  const out = new Uint8Array(header + 97 * rows.length)
+  out.set([89, 82, 48, 49])
+  putHex(out, 4, id.slice(-32))
+  out[20] = rows.length >>> 8
+  out[21] = rows.length & 255
+  let offset = header
+  for (const row of rows) {
+    if (!/^[0-9a-f]{64}$/.test(row.revision) || ![0,32,64,128].includes(row.content.length) ||
+      !/^[0-9a-f]*$/.test(row.content)) throw invalid()
+    out[offset++] = row.content.length / 2
+    offset = putHex(out, offset, row.revision)
+    offset = putHex(out, offset, row.content)
+  }
+  return out.slice(0, offset)
+}
+
+export function decodePrints(id: string, bytes: Uint8Array): RevisionPrint[] {
+  if (!validDevice(id) || bytes.length < header || bytes.length > maxRecordBytes ||
+    hexAt(bytes, 0, 4) !== '59523031' || hexAt(bytes, 4, 16) !== id.slice(-32)) throw invalid()
+  const n = bytes[20] * 256 + bytes[21]
+  if (!n || n > recordsPerFile) throw invalid()
+  const rows: RevisionPrint[] = []
+  let offset = header
+  for (let i = 0; i < n; i++) {
+    const len = bytes[offset++]
+    if (![0,16,32,64].includes(len) || offset + 32 + len > bytes.length) throw invalid()
+    rows.push({ revision: hexAt(bytes, offset, 32), content: hexAt(bytes, offset + 32, len) })
+    offset += 32 + len
+  }
+  if (offset !== bytes.length) throw invalid()
+  return rows
+}
+
+export class Recovery {
+  private local: Ledger
+  private files: RecordFiles
+  log: DeviceLog
+  choices: SavedDevice[] = []
+  notice: string = ''
+  private old: boolean = false
+
+  constructor(local: Ledger, files: RecordFiles) {
+    this.local = local
+    this.files = files
+    this.log = local.deviceLog()
+    this.old = local.hasOldPrints()
+    if (this.log.enabled && this.log.pending) this.notice = '有记录尚未同步，请在卸载前点「立即同步记录」。'
+  }
+
+  refresh(): void {
+    this.log = this.local.deviceLog()
+    this.old = this.local.hasOldPrints()
+  }
+
+  label(): string { return deviceLabel(this.log.id) }
+
+  fingerprint(files: AssetFile[], moving: boolean): string { return contentPrint(files, moving) }
+
+  async match(revision: string, files: AssetFile[], moving: boolean, active: () => boolean): Promise<boolean> {
+    const body = contentPrint(files, moving)
+    if (!body || !/^[a-f0-9]{64}$/.test(revision)) return false
+    let found = this.local.hasPrint(body)
+    if (!found && !moving && this.old) {
+      const legacy = await this.files.legacyDigest(files[0])
+      if (!active()) return false
+      found = /^[a-f0-9]{32}$/.test(legacy) && this.local.hasPrint(legacy)
+    }
+    if (!found) return false
+    this.local.savePrint(revision, body)
+    return true
+  }
+
+  private check(active: () => boolean): void {
+    if (!active()) throw new Error('请保持前台和网络连接后重试')
+  }
+
+  async discover(active: () => boolean): Promise<void> {
+    if (this.log.id) return
+    this.check(active)
+    this.choices = []
+    const found = await this.files.devices(active)
+    this.check(active)
+    this.choices = found
+    this.notice = found.length ? '请核对机型、编号和更新时间，再选择要接续的设备。' : '没有找到设备记录，可为本机新建。'
+  }
+
+  enable(value: boolean): void {
+    if (!value && !this.log.id) return
+    const id = this.log.id || this.files.newId()
+    if (!validDevice(id)) throw invalid()
+    this.local.bindLog(id, value)
+    this.log = this.local.deviceLog()
+    this.choices = []
+    this.notice = value ? '已开启。有新记录时会在备份结束后保存。' : '已暂停保存，群晖上的记录会保留。'
+  }
+
+  async flush(active: () => boolean): Promise<void> {
+    if (!this.log.enabled) return
+    if (!validDevice(this.log.id)) throw invalid()
+    let saved = 0
+    while (true) {
+      const rows = this.local.unsent(recordsPerFile)
+      if (!rows.length) break
+      this.check(active)
+      const time = Date.now()
+      await this.files.put(this.log.id, encodePrints(this.log.id, rows), time)
+      this.check(active)
+      this.local.sent(rows.length, time)
+      saved += rows.length
+      if (rows.length < recordsPerFile) break
+    }
+    if (saved) this.log = this.local.deviceLog()
+    if (saved) this.notice = '已向群晖保存 ' + saved + ' 条记录'
+    else this.notice = this.log.count ? '记录已同步' : '完成首次备份后会建立记录目录'
+  }
+
+  async restore(id: string, active: () => boolean): Promise<void> {
+    const choice = this.choices.find((entry: SavedDevice) => entry.id === id)
+    if (!choice || !validDevice(id) || this.log.id) throw invalid()
+    this.check(active)
+    const parts = await this.files.parts(id, active)
+    this.check(active)
+    if (!parts.length || parts.some((name: string) => !validPart(name))) throw invalid()
+    this.local.discardPrints()
+    try {
+      for (const part of parts) {
+        this.check(active)
+        const bytes = await this.files.read(id, part)
+        this.check(active)
+        this.local.stagePrints(decodePrints(id, bytes))
+      }
+      this.local.acceptPrints(id, choice.updated)
+    } catch (err) {
+      if (active()) this.local.discardPrints()
+      throw err as Error
+    }
+    this.refresh()
+    this.choices = []
+    this.notice = '已接续 ' + this.label() + (this.log.pending ?
+      '。另有本机记录待保存，可点「立即同步记录」。' : '。下次备份会先比对本机记录。')
+  }
+}

@@ -15,6 +15,9 @@ export interface AssetFile {
   name: string
   size: number
   hash: string
+  // Only for a private export while held by the queue. Reuse the older
+  // whole-file comparison when DSM also asks for this digest.
+  checksum?: string
 }
 
 export interface AssetAlbum {

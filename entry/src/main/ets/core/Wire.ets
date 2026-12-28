@@ -229,6 +229,38 @@ export class Wire implements Transport {
     throw new Error('未收到 File Station 响应，请检查连接和账号权限')
   }
 
+  // Never buffer a potentially large, unexpected response to a record request.
+  async recordFile(headers: Record<string, string>, body: string, limit: number): Promise<Uint8Array> {
+    const reqHeaders = copyHeaders(headers)
+    reqHeaders['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8'
+    const data = new Uint8Array(limit)
+    const call = new ActiveCall((): boolean => this.closed)
+    let used = 0
+    const invalid = new Error('群晖记录文件大小异常')
+    try {
+      await this.fetch((_useLanDns: boolean): rcp.Request => {
+        used = 0
+        const req = new rcp.Request(this.origin + '/webapi/entry.cgi', 'POST', reqHeaders, body)
+        req.destination = (chunk: ArrayBuffer): void => {
+          if (used > limit) return
+          if (used + chunk.byteLength > limit) {
+            used = limit + 1
+            call.cancel()
+            return
+          }
+          data.set(new Uint8Array(chunk), used)
+          used += chunk.byteLength
+        }
+        return req
+      }, call, () => !used)
+    } catch (err) {
+      if (used > limit) throw invalid
+      throw err as Error
+    }
+    if (used <= 0 || used > limit) throw invalid
+    return data.slice(0, used)
+  }
+
   bytesWithCancel(url: string, h: Record<string, string>, formBody: string = ''): Cancelable<ArrayBuffer> {
     const call = new ActiveCall((): boolean => this.closed)
     const reqHeaders = copyHeaders(h)

@@ -1,6 +1,8 @@
 import { common, bundleManager } from '@kit.AbilityKit'
 import { BusinessError } from '@kit.BasicServicesKit'
 import { closeCatalog, openBackup } from './BackupStore'
+import { Recovery } from './Recovery'
+import { PersonalRecords } from './RecordFiles'
 import { BackupCatalog } from './Catalog'
 import { connection } from '@kit.NetworkKit'
 import { Phone } from './Phone'
@@ -72,10 +74,13 @@ class PersonalSync implements Reconciler {
 class Handset implements BackupPort {
   sync: Reconciler
   history: BackupCatalog
+  recovery: Recovery
   private phone: Phone
   private library: Library
   constructor(ctx: common.UIAbilityContext, library: Library, catalog: BackupCatalog) {
+    if (!library.api || !library.wire) throw new Error('请先连接群晖')
     this.history = catalog
+    this.recovery = new Recovery(catalog, new PersonalRecords(library.api, library.wire, ctx.cacheDir))
     this.phone = new Phone(ctx)
     this.sync = new PersonalSync(library, this.phone, catalog)
     this.library = library
@@ -117,7 +122,7 @@ class Handset implements BackupPort {
     try {
       let checksum = ''
       const result = await uploadOriginal(this.library, f.path, f.name, f.size, stamp * 1000, progress, f.hash, pair,
-        (value: string) => { checksum = value })
+        (value: string) => { checksum = value }, f.checksum)
       if (!result.verified) throw new Error('远端文件尚未通过校验，请重试')
       if (verified) verified(result.remote, checksum)
       return result.skipped

@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
-import { createHash } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { relationalStore, savedRows } from './rdb-fixture.mjs'
 import { companionName, fileExtension, photoStamp } from '../entry/src/main/ets/core/Asset.ts'
 
@@ -22,7 +22,7 @@ class Query {
   orderByDesc(field) { this.order.push(field); return this }
   limit(total, offset) { this.total = total; this.offset = offset; return this }
 }
-const deviceInfo = {sdkApiVersion:24}
+const deviceInfo = {sdkApiVersion:24,marketName:'Mate 80'}
 let state
 function result(rows) {
   state.open++
@@ -97,7 +97,7 @@ globalThis.mingAssetKit = {
     const hash = createHash(algorithm)
     return {update:bytes=>hash.update(Buffer.from(bytes)),digest:()=>hash.digest('hex').toUpperCase()}
   }, hash:async (p,algo)=>createHash(algo).update(fs.readFileSync(p)).digest('hex').toUpperCase()},
-  util:{TextEncoder:class { encodeInto(t) {return new TextEncoder().encode(t)} }},
+  util:{generateRandomUUID:randomUUID,TextEncoder:class { encodeInto(t) {return new TextEncoder().encode(t)} }},
   photoAccessHelper:ph,
   abilityAccessCtrl: {
     createAtManager: () => ({
@@ -313,6 +313,77 @@ test('cleanup excludes unrelated files and active transfers, and expired grants 
 })
 
 const {backupFor,albumCapable}=await import('../entry/src/main/ets/core/Backup.ets')
+test('personal records use scoped File Station paths, bounded validated downloads and clean private staging',async t=>{
+  const {root}=setup(t)
+  const {PersonalRecords}=await import('../entry/src/main/ets/core/RecordFiles.ets')
+  const {encodePrints,validDevice,maxRecordBytes,validPart}=await import('../entry/src/main/ets/core/Recovery.ts')
+  const api={mediaEndpoint:()=>'https://example.test/webapi/entry.cgi',headers:()=>({})}
+  const base='/home/yingri'
+  let remoteName,stored,id,failure=408
+  const calls=[]
+  const wire={
+    async stationPost(headers,body){
+      const f=body.fields
+      calls.push('upload')
+      assert.equal(f.api,'SYNO.FileStation.Upload')
+      assert.equal(f.method,'upload')
+      assert.equal(f.path,base+'/'+id)
+      assert.equal(f.create_parents,'true')
+      assert.equal(f.overwrite,'false')
+      remoteName=f.file.remoteFileName
+      assert.equal(validPart(remoteName),true)
+      stored=new Uint8Array(fs.readFileSync(f.file.contentOrPath))
+      assert.equal(remoteName.slice(18,-4),digest(stored))
+      return {success:true}
+    },
+    async post(url,headers,body){
+      const p=Object.fromEntries(new URLSearchParams(body))
+      assert.equal(p.api,'SYNO.FileStation.List')
+      const path=JSON.parse(p.folder_path)
+      calls.push(path)
+      if(failure) return {success:false,error:{code:failure}}
+      const names=path===base?['unrelated',id]:[remoteName]
+      const name=names[Number(p.offset)]
+      return {success:true,data:{total:names.length,offset:Number(p.offset),files:[{
+        isdir:path===base,name,path:path+'/'+name,additional:{time:{mtime:1798300000},size:stored.length}
+      }]}}
+    },
+    async recordFile(headers,body,limit){
+      assert.equal(limit,maxRecordBytes)
+      const p=Object.fromEntries(new URLSearchParams(body))
+      assert.equal(p.api,'SYNO.FileStation.Download')
+      assert.equal(p.method,'download')
+      assert.deepEqual(JSON.parse(p.path),[base+'/'+id+'/'+remoteName])
+      assert.equal(JSON.parse(p.mode),'open')
+      calls.push('download')
+      return stored
+    }
+  }
+  const records=new PersonalRecords(api,wire,root)
+  id=records.newId()
+  assert.equal(validDevice(id),true)
+  assert.notEqual(records.newId(),id)
+  assert.match(id,/^yr-Mate_80-/)
+  assert.deepEqual(await records.devices(()=>true),[])
+  failure=403
+  await assert.rejects(records.devices(()=>true))
+  failure=0
+  const payload=encodePrints(id,[{revision:'b'.repeat(64),content:'c'.repeat(64)}])
+  await records.put(id,payload,1798300000000)
+  assert.deepEqual(stored,payload)
+  assert.equal(fs.readdirSync(root).some(f=>f.startsWith('yr-log-')),false)
+  let pages=0
+  await assert.rejects(records.devices(()=>++pages<2),/前台/)
+  assert.deepEqual(await records.devices(()=>true),[{id,label:'Mate 80 · '+id.slice(-8),updated:1798300000000}])
+  assert.deepEqual(await records.parts(id,()=>true),[remoteName])
+  assert.deepEqual(await records.read(id,remoteName),payload)
+  stored[22]^=1
+  await assert.rejects(records.read(id,remoteName),/校验/)
+  await assert.rejects(records.put(id+'/..',payload,1798300000000))
+  await assert.rejects(records.read(id,'../'+remoteName))
+  assert.deepEqual(calls,[base,base,'upload',base,base,base,base+'/'+id,'download','download'])
+})
+
 test('picker to queue to NAS transfer: verifies both live resources, cleans staging and skips exact repeats', async t=>{
   const {assets,root,stage}=setup(t)
   state.ctx.filesDir=root
@@ -399,7 +470,12 @@ test('picker to queue to NAS transfer: verifies both live resources, cleans stag
   assert.equal(writes,4)
   reopened.close()
   const afterEdit=await backupFor(state.ctx,client,'my-account',s=>snapshot=s)
-  assert.equal(snapshot.historyCount,4)
+  // Only the modified timestamp changed. A content match protects the new
+  // revision without inventing a fourth freshly verified remote path.
+  assert.equal(snapshot.historyCount,3)
+  await afterEdit.pick()
+  assert.equal(snapshot.known,3)
+  assert.deepEqual(snapshot.rows[1].targets,[])
   afterEdit.close()
   state.acl=true
   assert.equal(albumCapable(),true)
