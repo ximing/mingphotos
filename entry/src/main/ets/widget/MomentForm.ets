@@ -94,13 +94,13 @@ export default class MomentForm extends FormExtensionAbility {
   onFormEvent(id: string, message: string): void {
     this.closeInitial(id)
     try {
-      // MatePad API 24 wraps the button payload in a message event. Older
+      // MatePad API 24 wraps the card payload in a message event. Older
       // senders can supply the action parameters directly.
       const event = JSON.parse(message) as CardMessage
       const params = event.action === 'message' ? event.params : event
-      if ((params?.action === 'next' || params?.action === 'batch') && typeof params.current === 'string' &&
+      if ((params?.action === 'next' || params?.action === 'batch' || params?.action === 'previous') && typeof params.current === 'string' &&
         /^[dsp]\d+$/.test(params.current)) {
-        new Picks(this.context.filesDir).next(id, params.current, params.action === 'batch')
+        new Picks(this.context.filesDir).advance(id, params.current, params.action)
       }
     } catch (_) {}
   }

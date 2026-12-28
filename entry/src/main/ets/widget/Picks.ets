@@ -21,9 +21,10 @@ class Slide {
 
 class Payload extends Slide {
   hint: string = '登录帧藏后自动选片'
-  canSkip: string = ''
   slides: string = ''
   more: string = ''
+  previous: string = ''
+  startIndex: number = 0
   formImages: Record<string, number> = {}
 }
 
@@ -59,6 +60,7 @@ class CardState {
   manual: boolean = false
   day: number = 0
   offset: number = 0
+  reverse: boolean = false
 }
 
 function validItem(item: Selection): boolean {
@@ -277,6 +279,7 @@ export class Picks {
       if (Number.isInteger(saved.offset) && saved.offset >= 0 && saved.offset < 24 && Number.isInteger(saved.day)) {
         state.offset = saved.offset
         state.day = saved.day
+        state.reverse = saved.reverse === true
       }
     } catch (_) {}
     return state
@@ -318,7 +321,7 @@ export class Picks {
     })
   }
 
-  next(id: string, current: string, extend: boolean = false): void {
+  advance(id: string, current: string, action: string): void {
     if (!/^\d+$/.test(id) || this.isolated) return
     const file = this.dir + '/card_' + id
     try {
@@ -327,9 +330,12 @@ export class Picks {
       const now = new Date()
       const items = this.available(now, state.manual)
       const index = items.findIndex((p: Selection) => p.key === current)
-      if (index < 0 || (extend && (!state.manual || items.length <= maxSlides))) return
+      // A cached card from the previous version may still send 'next'.
+      const handoff = action === 'batch' || action === 'previous'
+      if (index < 0 || (!handoff && action !== 'next') || (handoff && (!state.manual || items.length <= maxSlides))) return
       state.day = calendarDay(now)
-      state.offset = (index + (extend ? 0 : 1)) % items.length
+      state.offset = (index + (handoff ? 0 : 1)) % items.length
+      state.reverse = action === 'previous'
       this.writeAtomic(file, JSON.stringify(state))
       this.update(id)
     } catch (_) {}
@@ -340,7 +346,12 @@ export class Picks {
     const curated = manual ?? state.manual
     const now = new Date()
     const queue = this.available(now, curated, this.registered(id))
-    const index = state.day === calendarDay(now) && state.offset < queue.length ? state.offset : 0
+    const resume = state.day === calendarDay(now) && state.offset < queue.length
+    const index = resume ? state.offset : 0
+    // Keep one neighbor on the other side for a change of direction.
+    // The five-slide limit still applies to every form update.
+    const windowed = curated && queue.length > maxSlides
+    const before = windowed ? (resume && state.reverse ? maxSlides - 2 : 1) : 0
     const payload = new Payload()
     const opened: fs.File[] = []
     const slides: Slide[] = []
@@ -352,12 +363,13 @@ export class Picks {
       payload.hint = '暂无推荐，点此查看回忆'
     }
     try {
-      for (let i = 0; i < queue.length && slides.length < maxSlides; i++) {
-        const p = queue[(index + i) % queue.length]
+      for (let i = -before; i < queue.length - before && slides.length < maxSlides; i++) {
+        const p = queue[(index + i + queue.length) % queue.length]
         let file: fs.File
         try { file = fs.openSync(this.pathFor(p), fs.OpenMode.READ_ONLY) }
         catch (_) { continue }
         opened.push(file)
+        if (i < 0) payload.startIndex++
         payload.formImages[p.file] = file.fd
         const slide = new Slide()
         slide.pick = p.key
@@ -368,15 +380,17 @@ export class Picks {
       }
       if (slides.length) {
         // Retain the old flat fields for single photos and existing card instances.
-        payload.pick = slides[0].pick
-        payload.photo = slides[0].photo
-        payload.title = slides[0].title
-        payload.caption = slides[0].caption
+        if (payload.startIndex >= slides.length) payload.startIndex = 0
+        const current = slides[payload.startIndex]
+        payload.pick = current.pick
+        payload.photo = current.photo
+        payload.title = current.title
+        payload.caption = current.caption
         if (slides.length > 1) {
-          payload.canSkip = 'yes'
           payload.slides = JSON.stringify(slides)
-          if (curated && queue.length > maxSlides && slides.length === maxSlides) {
+          if (windowed && slides.length === maxSlides) {
             payload.more = slides[maxSlides - 1].pick
+            payload.previous = slides[0].pick
           }
         }
       } else if (queue.length) {

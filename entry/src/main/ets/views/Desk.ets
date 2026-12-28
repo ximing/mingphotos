@@ -65,7 +65,6 @@ export struct Desk {
   @State private warning: string = ''
   @State private now: Date = new Date()
   private storyFeed: Feed<Frame> = new Feed<Frame>()
-  private swipe: SwiperController = new SwiperController()
   private recent: Frame[] = []
   private timer: number = -1
   private sequence: number = 0
@@ -183,15 +182,18 @@ export struct Desk {
 
   @Builder
   story() {
-    Stack({ alignContent: Alignment.TopStart }) {
+    Stack({ alignContent: Alignment.TopEnd }) {
       if (this.candidate()) {
-        Swiper(this.swipe) {
+        Swiper() {
           LazyForEach(this.storyFeed, (f: Frame) => {
             Stack({ alignContent: Alignment.BottomStart }) {
               MemoryCover({ library: this.library, frame: f, cached: this.saved(f) })
               Column().width('100%').height('100%')
                 .linearGradient({ angle: 180, colors: [['#850D192A', 0], ['#000D192A', 0.4], ['#130D192A', 0.6], ['#BA0D192A', 1]] })
               Column({ space: 4 }) {
+                Text('精彩时刻').fontSize(19).fontColor(Color.White).fontWeight(FontWeight.Bold)
+                  .height(42).margin({ right: 50 }).maxLines(1)
+                Blank()
                 if (yearsAgo(f.stamp, this.now)) {
                   Text(yearsAgo(f.stamp, this.now) + ' 年前').fontColor(Color.White).fontSize(23).fontWeight(FontWeight.Bold)
                 }
@@ -202,44 +204,29 @@ export struct Desk {
                   }
                   Text(day(f.stamp)).fontColor(Color.White).fontSize(14).fontWeight(FontWeight.Medium)
                 }
-              }.alignItems(HorizontalAlign.Start).margin({ left: 16, bottom: 17 })
+              }.alignItems(HorizontalAlign.Start).width('100%').height('100%')
+                .padding({ left: 16, top: 10, right: 12, bottom: 17 })
             }.width('100%').height('100%')
               .accessibilityText('精彩时刻 ' + day(f.stamp) + ' ' + f.name)
+              .onClick(() => this.showCandidate())
           }, (f: Frame) => this.sequence + ':' + f.key() + ':' + f.cache)
         }.width('100%').height('100%').indicator(false).cachedCount(1)
+          .vertical(false).disableSwipe(this.paused || this.photos.length < 2)
           .loop(this.photos.length > 1).index(this.current)
           .autoPlay(this.visible && !this.paused && this.photos.length > 1).interval(8000)
           .onChange((index: number) => this.displayed(index))
-        Column() {
-          Row() {
-            Text('精彩时刻').fontSize(19).fontColor(Color.White)
-              .fontWeight(FontWeight.Bold).layoutWeight(1)
-            if (!this.candidate()!.video()) {
-              Button({ type: ButtonType.Circle }) {
-                if (this.picked(this.candidate()!)) {
-                  SymbolGlyph($r('sys.symbol.heart_fill')).fontSize('21vp').fontColor([$r('app.color.favorite_over_photo')])
-                } else {
-                  SymbolGlyph($r('sys.symbol.heart')).fontSize('21vp').fontColor([Color.White])
-                }
-              }.width(42).height(42).backgroundColor($r('app.color.photo_button')).enabled(!this.paused)
-                .accessibilityText(this.picked(this.candidate()!) ? '移出精选' : '加入精选')
-                .onClick(() => this.toggleCandidate())
+        if (!this.candidate()!.video()) {
+          Button({ type: ButtonType.Circle }) {
+            if (this.picked(this.candidate()!)) {
+              SymbolGlyph($r('sys.symbol.heart_fill')).fontSize('21vp').fontColor([$r('app.color.favorite_over_photo')])
+            } else {
+              SymbolGlyph($r('sys.symbol.heart')).fontSize('21vp').fontColor([Color.White])
             }
-          }.width('100%')
-          Blank()
-          if (this.photos.length > 1) {
-            Button({ type: ButtonType.Circle }) {
-              Row() {
-                Image($r('app.media.ic_reload')).width(13).height(13)
-              }.width(22).height(22).borderRadius(11).justifyContent(FlexAlign.Center)
-                .backgroundColor($r('app.color.photo_button'))
-            }.width(44).height(44).padding(0).backgroundColor(Color.Transparent).enabled(!this.paused)
-              .accessibilityText('换一张精彩时刻')
-              .onClick(() => this.swipe.showNext())
-          }
-        }.width('100%').height('100%').padding({ left: 16, right: 12, top: 10, bottom: 10 })
-          .alignItems(HorizontalAlign.End)
-          .onClick(() => this.showCandidate())
+          }.width(42).height(42).margin({ right: 12, top: 10 })
+            .backgroundColor($r('app.color.photo_button')).enabled(!this.paused)
+            .accessibilityText(this.picked(this.candidate()!) ? '移出精选' : '加入精选')
+            .onClick(() => this.toggleCandidate())
+        }
       } else {
         Column({ space: 11 }) {
           Text('精彩时刻').fontWeight(FontWeight.Bold).fontSize(19)

@@ -48,6 +48,17 @@ test('a new calendar day changes the group entirely when ten cached photos are a
   assert.equal(momentQueue(cache,now)[0],cache[1])
 })
 
+test('daily rotation changes only the order with up to five photos and reuses only the necessary overlap otherwise',()=>{
+  const tomorrow=new Date(2026,11,27)
+  for(let count=1;count<=10;count++){
+    const cache=Array.from({length:count},(_,i)=>({key:'p'+(i+1),stamp:stamp(2026,10,1)}))
+    const today=momentQueue(cache,now).slice(0,5)
+    const next=momentQueue(cache,tomorrow).slice(0,5)
+    assert.equal(new Set(today.concat(next)).size,count)
+    if(count>1)assert.notEqual(today[0],next[0])
+  }
+})
+
 // Exercise the actual form lifecycle and persistent app/card handoff. Only
 // platform boundaries are substituted. The fixture never logs in to a NAS.
 const sent = new Map()
@@ -193,13 +204,13 @@ test('legacy HistoryCard registrations upgrade to curated, broken previews are s
   fs.writeFileSync(path.join(root, 'desk/card_17'), JSON.stringify({history:true}))
   await book.toggle(frame(1, today), media)
   await book.toggle(frame(2, today), media)
-  assert.equal(sent.get('17').canSkip, 'yes')
+  assert.equal(JSON.parse(sent.get('17').slides).length,2)
   const first = sent.get('17')
   fs.unlinkSync(path.join(root, 'desk', first.photo))
   form.onUpdateForm('17')
   const remaining = sent.get('17')
   assert.notEqual(remaining.pick, first.pick)
-  assert.equal(remaining.canSkip, '')
+  assert.equal(remaining.slides, '')
   const demo = new Picks(root, true)
   demo.enter('demo')
   demo.track('17',false)
@@ -247,13 +258,15 @@ test('a long curated carousel continues from the visible slide without network o
   await assert.rejects(book.toggle(frame(25,today),media),/24/)
   let data=form.onAddForm({parameters:{id:'32',name:'HistoryCard'}})
   const seen=new Set()
-  for(let n=0;n<6;n++){
+  for(let n=0;n<8;n++){
     const slides=JSON.parse(data.slides)
     assert.equal(slides.length,5)
     assert.equal(data.more,slides.at(-1).pick)
-    assert.equal(data.pick,slides[0].pick)
+    assert.equal(data.startIndex,1)
+    assert.equal(data.pick,slides[data.startIndex].pick)
+    assert.equal(data.previous,slides[0].pick)
     assert.deepEqual(Object.keys(data.formImages),slides.map(s=>s.photo))
-    for(const s of slides){seen.add(s.pick);assert.equal(s.title,'精选')}
+    for(const s of slides.slice(data.startIndex)){seen.add(s.pick);assert.equal(s.title,'精选')}
     const last=data.more
     form.onFormEvent('32',JSON.stringify({action:'message',params:{action:'batch',current:last}}))
     data=sent.get('32')
@@ -268,6 +281,49 @@ test('a long curated carousel continues from the visible slide without network o
   assert.equal(sent.get('32').slides,'')
   assert.equal(sent.get('32').photo,'')
   assert.deepEqual(sent.get('32').formImages,{})
+})
+
+test('vertical paging crosses curated windows in either direction without repeating, losing a neighbor or touching the NAS',async t=>{
+  const {book,form,today}=setup(t)
+  const other=form.onAddForm({parameters:{id:'33',name:'HistoryCard'}})
+  assert.equal(other.photo,'')
+  for(let count=1;count<=24;count++){
+    await book.toggle(frame(count,today),media)
+    const id=String(700+count)
+    let data=form.onAddForm({parameters:{id,name:'HistoryCard'}})
+    const otherCard=sent.get('33')
+    assert.equal(data.pick,'p'+count)
+    if(count<=5){
+      assert.equal(data.previous,'')
+      assert.equal(data.more,'')
+      assert.equal(data.startIndex,0)
+      if(count===1)assert.equal(data.slides,'')
+      continue
+    }
+    const order=book.items().map(p=>p.key)
+    let step=0, index=data.startIndex
+    for(const direction of [-1,1,1,-1,-1,-1,1,...Array(count+3).fill(1),...Array(count+3).fill(-1)]){
+      const slides=JSON.parse(data.slides)
+      assert.equal(slides.length,5)
+      assert.equal(new Set(slides.map(s=>s.pick)).size,5)
+      index+=direction
+      step=(step+direction+count)%count
+      assert.equal(slides[index].pick,order[step])
+      if(index===0||index===4){
+        const current=index===0?data.previous:data.more
+        assert.equal(current,order[step])
+        const action=index===0?'previous':'batch'
+        form.onFormEvent(id,JSON.stringify({action:'message',params:{action,current}}))
+        data=sent.get(id)
+        index=data.startIndex
+        assert.equal(index,direction<0?3:1)
+        assert.equal(data.pick,order[step])
+        assert.equal(JSON.parse(data.slides)[index].pick,data.pick)
+      }
+    }
+    assert.equal(sent.get('33'),otherCard)
+    form.onRemoveForm(id)
+  }
 })
 
 test('empty, oversized and unreadable local previews cannot block other slides', async t=>{
@@ -379,6 +435,8 @@ test('pinned automatic card fills without UI and shares bounded cache across res
     const data=sent.get(id)
     assert.equal(data.title,'精彩时刻')
     assert.equal(data.more,'')
+    assert.equal(data.previous,'')
+    assert.equal(data.startIndex,0)
     assert.equal(JSON.parse(data.slides).length,5)
     assert.ok(JSON.parse(data.slides).every(s=>s.pick.startsWith('p')))
   }
@@ -407,6 +465,30 @@ test('pinned automatic card fills without UI and shares bounded cache across res
   assert.deepEqual(book.recommendations(),[])
   assert.equal(book.items()[0].key,'s90')
   assert.equal(fs.readdirSync(path.join(root,'desk')).filter(f=>f.startsWith('auto_')).length,0)
+})
+
+test('a scheduled refresh stays local for 72 hours with several photos, 24 hours with just one',async t=>{
+  const {form,add,manifest,read}=remote(t)
+  add()
+  await ready(form)
+  const initial=read()
+  assert.equal(initial.items.length,5)
+  for(const [size,hours] of [[5,72],[1,24]]){
+    const data=read()
+    data.items=data.items.slice(0,size)
+    data.updated=Date.now()-hours*3600000+60000
+    data.attempted=0
+    fs.writeFileSync(manifest,JSON.stringify(data))
+    const before=nas.lists.length
+    form.onUpdateForm('40')
+    await ready(form)
+    assert.equal(nas.lists.length,before)
+    data.updated-=120000
+    fs.writeFileSync(manifest,JSON.stringify(data))
+    form.onUpdateForm('40')
+    await ready(form)
+    assert.equal(nas.lists.length,before+1)
+  }
 })
 
 test('no session, missing address, demo, or wrong owner cannot fetch. Expiry preserves local slides and backs off', async t=>{
@@ -508,12 +590,21 @@ test('published registrations recover after reinstall. Only automatic cards perm
   assert.equal(new Picks(form.context.filesDir).store.owner,owner)
 })
 
-test('cards and the visible story keep eight-second autoplay and an accessible next-photo action',()=>{
+test('cards and the visible story keep eight-second autoplay without a refresh or next button',()=>{
   for(const page of ['widget/pages/Card','views/Desk']){
     const ui=fs.readFileSync(new URL('../entry/src/main/ets/'+page+'.ets',import.meta.url),'utf8')
     assert.match(ui,/\.interval\(8000\)/)
-    assert.match(ui,/\.accessibilityText\('换一张/)
-    assert.doesNotMatch(ui,/\bText\('换一张'\)/)
+    assert.doesNotMatch(ui,/ic_reload|换一张|showNext\(|canSkip/)
+    if(page==='views/Desk'){
+      assert.match(ui,/\.vertical\(false\)\.disableSwipe\(this.paused \|\| this.photos.length < 2\)/)
+      assert.match(ui,/\.onClick\(\(\) => this.showCandidate\(\)\)/)
+    }else{
+      assert.match(ui,/\.vertical\(true\)\.disableSwipe\(false\)\.index\(this.startIndex\)/)
+      assert.match(ui,/\.onAnimationEnd\(/)
+      assert.match(ui,/action: 'router'.*params: \{pick: pick\}/)
+      assert.match(ui,/action:'previous', current:this.previous/)
+      assert.match(ui,/action:'batch', current:this.more/)
+    }
   }
 })
 
