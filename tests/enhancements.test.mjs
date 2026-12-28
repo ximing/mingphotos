@@ -210,9 +210,10 @@ test('FormKit form_config removes deprecated colorMode and Picks closes FDs dete
     }
   }
   globalThis.zhencangEnhancementKit = {
+    image: {PixelMapFormat:{RGBA_8888:3}},faceDetector:{},
     fileIo: io,
     FormExtensionAbility: class {},
-    formInfo: { FormParam: { IDENTITY_KEY: 'id', NAME_KEY: 'name', TEMPORARY_KEY: 'temp' } },
+    formInfo: {FormDimension:{Dimension_2_4:3}, FormParam: { IDENTITY_KEY: 'id', NAME_KEY: 'name', TEMPORARY_KEY: 'temp' } },
     formBindingData: { createFormBindingData: payload => payload },
     formProvider: {
       updateForm: () => new Promise(resolve => { finishUpdate = resolve }),
@@ -227,7 +228,7 @@ test('FormKit form_config removes deprecated colorMode and Picks closes FDs dete
     resolve(spec, ctx, next) {
       if (spec.startsWith('@kit.') || ['../core/Media','../core/Wire','../core/VaultStore'].includes(spec)) return { url: 'mock:enh-widget', shortCircuit: true }
       if (spec.startsWith('.') && !path.extname(spec)) {
-        const ext = ['./Picks','./Recommendations','./CardSource'].includes(spec) ? '.ets' : '.ts'
+        const ext = ['./Picks','./Recommendations','./CardSource','./Focus'].includes(spec) ? '.ets' : '.ts'
         return { url: new URL(spec + ext, ctx.parentURL).href, shortCircuit: true }
       }
       return next(spec, ctx)
@@ -235,7 +236,7 @@ test('FormKit form_config removes deprecated colorMode and Picks closes FDs dete
     load(url, ctx, next) {
       if (url === 'mock:enh-widget') return {
         format: 'module', shortCircuit: true,
-        source: 'export const { fileIo, FormExtensionAbility, formInfo, formBindingData, formProvider, saveFile, discard, saveFileAsync, discardAsync } = globalThis.zhencangEnhancementKit; export const Library = {}, Want = {}, Wire = class {}, readLogin = async()=>undefined'
+        source: 'export const { image, faceDetector, fileIo, FormExtensionAbility, formInfo, formBindingData, formProvider, saveFile, discard, saveFileAsync, discardAsync } = globalThis.zhencangEnhancementKit; export const Library = {}, Want = {}, Wire = class {}, readLogin = async()=>undefined'
       }
       if (url.endsWith('.ets')) return {
         format: 'module', shortCircuit: true,

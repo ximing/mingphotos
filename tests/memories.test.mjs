@@ -4,6 +4,7 @@ import { registerHooks, stripTypeScriptTypes } from 'node:module'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
+import { framePeople, PhotoCrop } from '../entry/src/main/ets/core/Framing.ts'
 import { AccessDeniedError, Frame, sampleFrames } from '../entry/src/main/ets/core/Library.ts'
 import { alignPool, archiveOffsets, calendarDay, momentQueue, momentSlot, moments, nextMoment, yearsAgo, desktopCandidates } from '../entry/src/main/ets/core/Memories.ts'
 
@@ -101,6 +102,7 @@ const io = {
   }, closeSync: file => fs.closeSync(file.fd)
 }
 globalThis.zhencangMemoryKit = {
+  image: {PixelMapFormat:{RGBA_8888:3}},faceDetector:{},
   fileIo: io,
   readLogin:async()=>nas?.login,
   Wire:class {
@@ -121,7 +123,7 @@ globalThis.zhencangMemoryKit = {
     close(){nas.closed++}
   },
   FormExtensionAbility: class {},
-  formInfo: {FormLocation:{DESKTOP:0},FormParam:{IDENTITY_KEY:'id', NAME_KEY:'name', TEMPORARY_KEY:'temp',FORM_LOCATION_KEY:'location'}},
+  formInfo: {FormDimension:{Dimension_2_4:3},FormLocation:{DESKTOP:0},FormParam:{DIMENSION_KEY:'dim',WIDTH_KEY:'width',HEIGHT_KEY:'height',IDENTITY_KEY:'id', NAME_KEY:'name', TEMPORARY_KEY:'temp',FORM_LOCATION_KEY:'location'}},
   formBindingData: {createFormBindingData: payload => payload},
   formProvider: {
     updateForm: async (id, payload) => sent.set(id, payload),
@@ -136,14 +138,14 @@ registerHooks({
   resolve(spec, ctx, next) {
     if (spec.startsWith('@kit.') || ['../core/Media','../core/VaultStore','../core/Wire'].includes(spec)) return {url:'mock:memory', shortCircuit:true}
     if (spec.startsWith('.') && !path.extname(spec)) {
-      const ext = ['./Picks','./Recommendations','./CardSource'].includes(spec) ? '.ets' : '.ts'
+      const ext = ['./Picks','./Recommendations','./CardSource','./Focus'].includes(spec) ? '.ets' : '.ts'
       return {url:new URL(spec+ext, ctx.parentURL).href, shortCircuit:true}
     }
     return next(spec, ctx)
   },
   load(url, ctx, next) {
     if (url === 'mock:memory') return {format:'module', shortCircuit:true, source:
-      'export const { fileIo, readLogin, Wire, FormExtensionAbility, formInfo, formBindingData, formProvider, saveFile, discard, saveFileAsync, discardAsync } = globalThis.zhencangMemoryKit; export const Library = {}, Want = {}'}
+      'export const { image, faceDetector, fileIo, readLogin, Wire, FormExtensionAbility, formInfo, formBindingData, formProvider, saveFile, discard, saveFileAsync, discardAsync } = globalThis.zhencangMemoryKit; export const Library = {}, Want = {}'}
     if (url.endsWith('.ets')) return {format:'module', shortCircuit:true,
       source:stripTypeScriptTypes(fs.readFileSync(new URL(url), 'utf8'))}
     return next(url, ctx)
@@ -965,4 +967,121 @@ test('a large library samples historical months using counts and rotates through
   form.onUpdateForm('40')
   await ready(form)
   assert.deepEqual(nas.extra.filter(q=>q.get('api').includes('FotoTeam')).map(q=>q.get('offset')),['0','72'])
+})
+
+test('each desktop slide zooms once after arrival, out-of-order decoding cannot move the visible frame',async()=>{
+  const card=fs.readFileSync(new URL('../entry/src/main/ets/widget/pages/Card.ets',import.meta.url),'utf8')
+  const handlers=['loaded','settled'].map(name=>{
+    const start=card.indexOf('  private '+name+'(')
+    assert.notEqual(start,-1)
+    return card.slice(start,card.indexOf('\n  }',start)+4)
+  })
+  const source=stripTypeScriptTypes('export default new class {\n'+handlers.join('\n')+'\n}')
+  const {default:view}=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'))
+  const first=JSON.stringify([{photo:'left'},{photo:'start'},{photo:'right'}])
+  const second=JSON.stringify([{photo:'new'},{photo:'next'}])
+  Object.assign(view,{focusedPhoto:'',shownBatch:'',slides:first,photo:'start'})
+  view.loaded('right')
+  assert.equal(view.focusedPhoto,'')
+  view.loaded('start')
+  assert.equal(view.focusedPhoto,'start')
+  view.settled(first,2)
+  view.loaded('left')
+  view.loaded('start')
+  view.settled(first,-1)
+  assert.equal(view.focusedPhoto,'right')
+  view.settled(first,1)
+  assert.equal(view.focusedPhoto,'start')
+  view.slides=second
+  view.photo='new'
+  view.loaded('new')
+  view.settled(first,2)
+  assert.equal(view.focusedPhoto,'new')
+  view.slides=''
+  view.photo='single'
+  view.loaded('single')
+  view.loaded('new')
+  assert.equal(view.focusedPhoto,'single')
+  const photo=card.slice(card.indexOf('  picture('),card.indexOf('  build()'))
+  assert.match(photo,/Image\('memory:\/\/' \+ photo\)[^]*?\.scale\([^]*?\.animation\(\{duration: this\.focusedPhoto === photo \? 1000 : 0[^]*?\.onComplete\(/)
+  assert.match(photo,/\.clip\(true\)/)
+  assert.doesNotMatch(photo.slice(photo.indexOf('Column()')), /\.animation\(|\.scale\(/)
+  assert.doesNotMatch(card,/setInterval|setTimeout|iterations:|\.updateForm\(|\.refresh\(/)
+})
+
+test('photo framing keeps faces inside the still and zoomed crop across both shapes',()=>{
+  for(const [w,h] of [[640,320],[480,640],[512,512],[600,200]]){
+    for(const aspect of [1,2.12,1.9]){
+      for(const x of [0,0.1,0.36,0.76,0.87]){
+        for(const y of [0,0.2,0.5,0.78]){
+          const face={left:x*w,top:y*h,width:w*0.13,height:h*0.22}
+          for(const group of [[face],[face,{left:0.02*w,top:0.05*h,width:0.15*w,height:0.2*h}]]){
+            const plan=framePeople(w,h,aspect,group)
+            assert.ok(plan.zoom>=1&&plan.zoom<=1.085)
+            for(const r of group)for(const z of [1,plan.zoom]){
+              for(const edge of [r.left/w,(r.left+r.width)/w]){
+                const at=plan.x+plan.width*(plan.pivotX/100+(edge-plan.pivotX/100)*z)
+                assert.ok(at>=-0.16&&at<=100.16,'horizontal '+at)
+              }
+              for(const edge of [r.top/h,(r.top+r.height)/h]){
+                const at=plan.y+plan.height*(plan.pivotY/100+(edge-plan.pivotY/100)*z)
+                assert.ok(at>=-0.16&&at<=100.16,'vertical '+at)
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+  assert.deepEqual(framePeople(0,0,0,[]),new PhotoCrop())
+  assert.deepEqual(framePeople(640,480,1,[{left:NaN,top:0,width:100,height:40}]),new PhotoCrop())
+  assert.deepEqual(framePeople(640,480,1,[]),new PhotoCrop())
+})
+
+test('only pinned local previews are decoded, bounded and released, with no face records in bindings or files',async t=>{
+  const {book,form,today,root}=setup(t)
+  for(let i=1;i<=8;i++)await book.toggle(frame(i,today),media)
+  const kit=globalThis.zhencangMemoryKit
+  globalThis.canIUse=()=>true
+  const calls={loaded:0,maps:0,released:0,init:0,done:0}
+  t.after(()=>{delete globalThis.canIUse})
+  kit.image.createImageSource=fd=>{
+    assert.ok(fs.fstatSync(fd).size>0)
+    return {
+      getImageInfo:async()=>({size:{width:1920,height:1440}}),
+      createPixelMap:async options=>{
+        assert.deepEqual(options.desiredSize,{width:640,height:480})
+        assert.equal(options.desiredPixelFormat,3)
+        calls.loaded++
+        return {getImageInfo:async()=>({size:options.desiredSize}),release:async()=>calls.maps++}
+      },release:async()=>calls.released++
+    }
+  }
+  Object.assign(kit.faceDetector,{
+    init:async()=>{calls.init++;return true},
+    detect:async()=>[
+      {probability:0.96,rect:{left:460,top:48,width:64,height:96},points:[{x:512,y:80}]},
+      {probability:0.21,rect:{left:5,top:37,width:29,height:50}}
+    ],
+    release:async()=>{calls.done++}
+  })
+  const before=fs.readdirSync(path.join(root,'desk'))
+  form.onAddForm({parameters:{id:'90',name:'HistoryCard',temp:true}})
+  assert.equal(calls.init,0)
+  form.onAddForm({parameters:{id:'91',name:'HistoryCard',dim:3,width:320,height:150}})
+  for(let i=0;i<50&&!sent.has('91');i++)await new Promise(r=>setImmediate(r))
+  const payload=sent.get('91')
+  const slides=JSON.parse(payload.slides)
+  assert.equal(slides.length,5)
+  assert.ok(slides.every(s=>s.crop.pivotX>70&&s.crop.y===0&&s.crop.height>150))
+  assert.deepEqual(calls,{loaded:5,maps:5,released:5,init:1,done:1})
+  assert.doesNotMatch(JSON.stringify(payload),/points|probability|pose|left|rect|feature/i)
+  assert.deepEqual(fs.readdirSync(path.join(root,'desk')).filter(f=>f!=='card_91'),before)
+  form.onUpdateForm('91')
+  assert.equal(calls.init,1)
+  kit.faceDetector.detect=async()=>{throw Error('unsupported')}
+  form.onAddForm({parameters:{id:'92',name:'HistoryCard',dim:2}})
+  for(let i=0;i<50&&!sent.has('92');i++)await new Promise(r=>setImmediate(r))
+  assert.ok(JSON.parse(sent.get('92').slides).every(s=>s.crop.zoom===1.04&&s.crop.pivotX===50))
+  assert.deepEqual(calls,{loaded:10,maps:10,released:10,init:2,done:2})
 })

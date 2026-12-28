@@ -1,5 +1,7 @@
 import { fileIo as fs } from '@kit.CoreFileKit'
 import { formBindingData, formInfo, formProvider } from '@kit.FormKit'
+import { PhotoCrop } from '../core/Framing'
+import { cachedCrop, prepareCrops, resetCrops, supportsFocus } from './Focus'
 import { Recommendations } from './Recommendations'
 import type { CardFeed } from './Recommendations'
 import { day, Frame, validSelection } from '../core/Library'
@@ -13,6 +15,7 @@ const maxSlides = batchSize
 const previewLimit = 1500000
 
 class Slide {
+  crop?: PhotoCrop
   pick: string = ''
   caption: string = ''
   title: string = '精彩时刻'
@@ -38,7 +41,11 @@ function closeFiles(files: fs.File[]): void {
 export class CardBinding {
   data: formBindingData.FormBindingData
   private files: fs.File[]
-  constructor(data: formBindingData.FormBindingData, files: fs.File[]) {
+  missing: string[]
+  aspect: number
+  constructor(data: formBindingData.FormBindingData, files: fs.File[], missing: string[], aspect: number) {
+    this.missing = missing
+    this.aspect = aspect
     this.data = data
     this.files = files
   }
@@ -61,6 +68,13 @@ class CardState {
   day: number = 0
   offset: number = 0
   reverse: boolean = false
+  aspect: number = 0
+}
+
+export function cardAspect(dimension: number, width: number = 0, height: number = 0): number {
+  const value = width / height
+  if (width > 0 && height > 0 && value >= 0.6 && value <= 3) return Math.round(value * 100) / 100
+  return dimension === formInfo.FormDimension.Dimension_2_4 ? 2.12 : 1
 }
 
 function validItem(item: Selection): boolean {
@@ -141,8 +155,9 @@ export class Picks {
         const manual = info.formName === 'HistoryCard'
         if (!manual && info.formName !== 'MemoryCard') continue
         if (!manual) moments = true
-        if (this.registered(info.formId) && this.state(info.formId).manual === manual) continue
-        this.track(info.formId, false, manual)
+        const prior = this.state(info.formId)
+        if (this.registered(info.formId) && prior.manual === manual && prior.aspect > 0) continue
+        this.track(info.formId, false, manual, cardAspect(info.dimension))
         this.update(info.formId, manual)
       }
       return moments
@@ -181,6 +196,7 @@ export class Picks {
   }
 
   clear(): void {
+    resetCrops()
     this.store = new Stored()
     discard(this.path)
     for (const file of this.files()) {
@@ -287,6 +303,7 @@ export class Picks {
       // Version 0.1.1 used a file containing just the numeric ID.
       const saved = JSON.parse(fs.readTextSync(this.dir + '/card_' + id)) as CardState
       state.manual = saved.manual === true || saved.history === true
+      if (saved.aspect >= 0.6 && saved.aspect <= 3) state.aspect = saved.aspect
       if (Number.isInteger(saved.offset) && saved.offset >= 0 && saved.offset < 24 && Number.isInteger(saved.day)) {
         state.offset = saved.offset
         state.day = saved.day
@@ -301,7 +318,7 @@ export class Picks {
     try { return fs.accessSync(this.dir + '/card_' + id) } catch (_) { return false }
   }
 
-  track(id: string, remove: boolean, manual?: boolean): void {
+  track(id: string, remove: boolean, manual?: boolean, aspect: number = 0): void {
     if (!/^\d+$/.test(id) || this.isolated) return
     const file = this.dir + '/card_' + id
     if (remove) {
@@ -314,6 +331,7 @@ export class Picks {
       if (manual === undefined && fs.accessSync(file)) return
       const state = new CardState()
       state.manual = manual === true
+      state.aspect = aspect || this.state(id).aspect
       this.writeAtomic(file, JSON.stringify(state))
     } catch (_) {}
   }
@@ -366,6 +384,9 @@ export class Picks {
     const payload = new Payload()
     const opened: fs.File[] = []
     const slides: Slide[] = []
+    const missing: string[] = []
+    const aspect = state.aspect || 1
+    const focus = this.registered(id) && this.holdsPrivatePicks() && supportsFocus()
     if (curated) {
       payload.title = '精选'
       payload.hint = '点此选择轮播照片'
@@ -385,6 +406,11 @@ export class Picks {
         const slide = new Slide()
         slide.pick = p.key
         slide.photo = p.file
+        if (focus) {
+          const path = this.pathFor(p)
+          slide.crop = cachedCrop(path, aspect)
+          if (!slide.crop) missing.push(path)
+        }
         slide.title = payload.title
         slide.caption = day(p.stamp)
         slides.push(slide)
@@ -395,6 +421,7 @@ export class Picks {
         const current = slides[payload.startIndex]
         payload.pick = current.pick
         payload.photo = current.photo
+        payload.crop = current.crop ?? new PhotoCrop()
         payload.title = current.title
         payload.caption = current.caption
         if (slides.length > 1) {
@@ -407,7 +434,7 @@ export class Picks {
       } else if (queue.length) {
         payload.hint = '预览暂不可用，点此查看回忆'
       }
-      return new CardBinding(formBindingData.createFormBindingData(payload), opened)
+      return new CardBinding(formBindingData.createFormBindingData(payload), opened, missing, aspect)
     } catch (err) {
       closeFiles(opened)
       throw new Error((err as Error).message || '创建卡片数据失败')
@@ -420,7 +447,17 @@ export class Picks {
   }
 
   private async pushForm(id: string, manual?: boolean): Promise<void> {
-    const built = this.openBinding(id, manual)
+    let built = this.openBinding(id, manual)
+    if (built.missing.length) {
+      built.close()
+      const owner = this.store.owner
+      const active = (): boolean => this.registered(id) && this.current(owner)
+      await prepareCrops(built.missing, built.aspect, active)
+      if (!active()) return
+      // Re-read after all asynchronous work so a swipe, removal or change of
+      // account cannot bring a stale slide back to the launcher.
+      built = new Picks(this.root).openBinding(id)
+    }
     try {
       await formProvider.updateForm(id, built.data)
     } finally {

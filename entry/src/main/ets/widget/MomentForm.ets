@@ -1,6 +1,6 @@
 import { Want } from '@kit.AbilityKit'
 import { FormExtensionAbility, formBindingData, formInfo, formProvider } from '@kit.FormKit'
-import { CardBinding, Picks } from './Picks'
+import { cardAspect, CardBinding, Picks } from './Picks'
 import { CardSource } from './CardSource'
 
 interface CardAction {
@@ -46,11 +46,14 @@ export default class MomentForm extends FormExtensionAbility {
       this.previews.set(id, manual)
     } else {
       this.previews.delete(id)
-      book.track(id, false, manual)
+      const aspect = cardAspect(Number(want.parameters?.[formInfo.FormParam.DIMENSION_KEY]),
+        Number(want.parameters?.[formInfo.FormParam.WIDTH_KEY]), Number(want.parameters?.[formInfo.FormParam.HEIGHT_KEY]))
+      book.track(id, false, manual, aspect)
     }
     this.closeInitial(id)
     const built: CardBinding = book.openBinding(id, manual)
     this.initial.set(id, built)
+    if (!this.previews.has(id) && built.missing.length) book.update(id, manual)
     this.refill(book, id)
     return built.data
   }
@@ -85,7 +88,7 @@ export default class MomentForm extends FormExtensionAbility {
       if (info.formLocation !== undefined && info.formLocation !== formInfo.FormLocation.DESKTOP) return
       if (info.formId !== id || (info.formName !== 'HistoryCard' && info.formName !== 'MemoryCard')) return
       const current = new Picks(root)
-      current.track(id, false, info.formName === 'HistoryCard')
+      current.track(id, false, info.formName === 'HistoryCard', cardAspect(info.dimension))
       current.update(id)
       this.refill(current, id)
     }).catch(() => {})

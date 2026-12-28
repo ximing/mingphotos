@@ -256,7 +256,7 @@ registerHooks({
   },
   load(url,ctx,next){
     if(url==='mock:kit')return{format:'module',shortCircuit:true,source:
-      'export const { rcp,fileIo,fileUri,formBindingData,formProvider,media }=globalThis.zhencangStubs; export const common={}, BusinessError={}, formInfo={}'}
+      'export const { rcp,fileIo,fileUri,formBindingData,formProvider,media,image,faceDetector }=globalThis.zhencangStubs; export const common={}, BusinessError={}, formInfo={}'}
     if(url.endsWith('.ets'))return {format:'module',shortCircuit:true,
       source:stripTypeScriptTypes(fs.readFileSync(new URL(url),'utf8'))}
     return next(url,ctx)
