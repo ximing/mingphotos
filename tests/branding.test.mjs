@@ -91,7 +91,29 @@ test('text and controls stay legible in light and dark palettes', () => {
       contrast('banner_ink', edge)
       contrast('text_secondary', edge)
     }
-    contrast('brand_warm', 'bg_chip', 3)
+    for (const fg of ['icon_accent', 'icon_muted']) {
+      for (const bg of ['bg_page', 'bg_surface', 'bg_surface_soft', 'bg_chip', 'bg_chip_active', 'bg_input', 'bg_rail', 'bg_thumb']) {
+        contrast(fg, bg, 3)
+      }
+    }
+    // A white photo behind the translucent button gives the brightest possible backdrop.
+    const [alpha, ...rgb] = colors.photo_button.slice(1).match(/../g).map(pair => parseInt(pair, 16))
+    colors.brightest = '#' + rgb.map(c => Math.ceil(255 - (255 - c) * alpha / 255).toString(16).padStart(2, '0')).join('')
+    contrast('favorite_over_photo', 'brightest', 3)
+    contrast('brand_on_accent', 'brightest')
+  }
+})
+
+test('bundled action icons use the light palette accent', () => {
+  const media = '../entry/src/main/resources/base/media/'
+  const { color } = read('entry/src/main/resources/base/element/color.json')
+  const accent = color.find(c => c.name === 'icon_accent').value
+  const actions = ['ic_grid', 'ic_history', 'ic_search', 'ic_settings', 'ic_upload', 'ic_liked',
+    'nav_back', 'nav_close', 'nav_film', 'nav_reload']
+  for (const name of actions) {
+    const svg = readFileSync(new URL(media + name + '.svg', import.meta.url), 'utf8')
+    assert.ok(svg.includes('stroke="' + accent + '"'), name)
+    if (name === 'ic_liked') assert.ok(svg.includes('fill="' + accent + '"'))
   }
 })
 
@@ -111,4 +133,13 @@ test('saved sessions and backup records are isolated from other apps', () => {
   assert.deepEqual(decodePrints(id, bytes), rows)
   bytes.set(Buffer.from('XX01'))
   assert.throws(() => decodePrints(id, bytes))
+})
+
+test('system bar icons match each theme and the content paints both safe areas', () => {
+  const ability = readFileSync(new URL('../entry/src/main/ets/entryability/EntryAbility.ets', import.meta.url), 'utf8')
+  const [light, dark] = ['base', 'dark'].map(theme =>
+    read('entry/src/main/resources/' + theme + '/element/color.json').color.find(c => c.name === 'text_primary').value)
+  assert.ok(ability.includes("isDark ? '" + dark + "' : '" + light + "'"))
+  assert.match(ability, /statusBarColor: '#00000000'/)
+  assert.match(ability, /navigationBarColor: '#00000000'/)
 })

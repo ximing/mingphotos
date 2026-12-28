@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { stripTypeScriptTypes } from 'node:module'
+import { poolLimit } from '../entry/src/main/ets/core/Memories.ts'
 import { policyTitle, policySections } from '../entry/src/main/ets/core/Privacy.ts'
 
 const root = new URL('../', import.meta.url)
@@ -18,6 +19,15 @@ test('public HTML and picker app share the same offline policy, updated together
   const paragraphs = [...html.matchAll(/<(h1|h2|p)>(.*?)<\/\1>/gs)].map(m => m[2])
   assert.deepEqual(paragraphs, [policyTitle, ...policySections(false).flatMap(s => [s.title, ...s.paragraphs])])
   assert.match(html, /本版只支持手动选择/)
+})
+
+test('settings and privacy text agree on desktop sharing sources and automatic preview limits', () => {
+  const disclosure = page.match(/this\.note\('桌面卡片', '([^']+)'\)/)?.[1] ?? ''
+  const policy = JSON.stringify(policySections(false))
+  for (const term of ['个人空间', '共享空间', '共享给我', poolLimit + ' 张', (poolLimit / 2) + ' MiB', '不识别']) {
+    assert.ok(disclosure.includes(term), term)
+    assert.ok(policy.includes(term), term)
+  }
 })
 
 test('trial notice explains album scanning and revocation without changing the picker policy', () => {

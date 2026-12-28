@@ -187,7 +187,7 @@ export struct Thumb {
       } else {
         Column({ space: 5 }) {
           SymbolGlyph(this.item.video() ? $r('sys.symbol.play_round_rectangle') : $r('sys.symbol.picture'))
-            .fontSize('27vp').fontColor([$r('app.color.text_muted')])
+            .fontSize('27vp').fontColor([$r('app.color.icon_muted')])
           if (this.failed) {
             Text('暂无预览').fontSize(11).fontColor($r('app.color.text_muted'))
           }
@@ -291,11 +291,11 @@ export struct Timeline {
         if (folder.covers.length) {
           Mosaic({ library: this.library, covers: folder.covers })
         } else {
-          SymbolGlyph($r('sys.symbol.folder_fill')).fontSize('48vp').fontColor([$r('app.color.brand_warm')])
+          SymbolGlyph($r('sys.symbol.folder_fill')).fontSize('48vp').fontColor([$r('app.color.icon_accent')])
         }
       }.width('100%').aspectRatio(1).backgroundColor($r('app.color.bg_chip')).borderRadius(16).clip(true)
       Row({ space: 6 }) {
-        SymbolGlyph($r('sys.symbol.folder_fill')).fontSize('15vp').fontColor([$r('app.color.brand_warm')])
+        SymbolGlyph($r('sys.symbol.folder_fill')).fontSize('15vp').fontColor([$r('app.color.icon_accent')])
         Text(folder.name).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
       }.width('100%').padding({ left: 2, right: 2 })
@@ -349,7 +349,7 @@ export struct Timeline {
       ListItem() {
         Column({ space: 14 }) {
           if (this.loading) {
-            LoadingProgress().width(32).height(32).color($r('app.color.brand_accent'))
+            LoadingProgress().width(32).height(32).color($r('app.color.icon_accent'))
           } else if (this.error) {
             Text(this.error).fontSize(14).fontColor($r('app.color.error_text')).textAlign(TextAlign.Center)
             Button('重新载入').fontSize(14).fontColor($r('app.color.brand_on_accent'))

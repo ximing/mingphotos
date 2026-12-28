@@ -130,11 +130,11 @@ struct YearCard {
         Text(this.year.count + ' 项').fontSize(13).fontColor($r('app.color.text_muted'))
         Blank()
         if (this.loading) {
-          LoadingProgress().height(16).width(16).color($r('app.color.brand_accent'))
+          LoadingProgress().height(16).width(16).color($r('app.color.icon_accent'))
         } else if (this.failed) {
           Text('重试').fontSize(13).fontColor($r('app.color.brand_text')).onClick(() => this.load())
         }
-        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize('15vp').fontColor([$r('app.color.text_muted')])
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize('15vp').fontColor([$r('app.color.icon_muted')])
       }.width('100%').padding({ left: 4, right: 4, top: 15, bottom: 9 })
         .onClick(() => this.select(this.year.months[0].start_time))
       ForEach(this.lines(), (line: YearLine) => {
@@ -198,7 +198,7 @@ export struct Years {
         ListItem() {
           Column({ space: 14 }) {
             if (this.loading) {
-              LoadingProgress().width(30).height(30).color($r('app.color.brand_accent'))
+              LoadingProgress().width(30).height(30).color($r('app.color.icon_accent'))
             } else if (this.error) {
               Text(this.error).fontSize(14).fontColor($r('app.color.error_text')).textAlign(TextAlign.Center)
               Button('重新载入').fontSize(14).backgroundColor($r('app.color.brand_accent'))

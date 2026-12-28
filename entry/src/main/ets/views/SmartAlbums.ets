@@ -45,7 +45,7 @@ struct SmartTile {
           Mosaic({ library: this.library, covers: this.covers })
         } else {
           SymbolGlyph(symbolFor(this.kind)).fontSize(this.compact ? '20vp' : '28vp')
-            .fontColor([$r('app.color.brand_text')])
+            .fontColor([$r('app.color.icon_accent')])
         }
       }.width('100%').aspectRatio(1).constraintSize({ maxHeight: this.compact ? 44 : 132 })
         .borderRadius(this.compact ? 9 : 15).clip(true)
@@ -60,7 +60,7 @@ struct SmartTile {
 @Component
 export struct SmartShelf {
   library?: Library
-  @Link team: boolean
+  @Prop team: boolean = false
   @Prop revision: number = 0
   @Prop compact: boolean = false
   select: (view: SmartView) => void = () => {}
@@ -74,24 +74,11 @@ export struct SmartShelf {
   }
 
   build() {
-    Column({ space: 6 }) {
-      Row() {
-        Text('智能相册').fontSize(17).fontColor($r('app.color.text_primary')).fontWeight(FontWeight.Bold)
-        Blank()
-        if (!this.library?.demo) {
-          Row({ space: 4 }) {
-            Text(this.team ? '共享空间' : '个人空间').fontSize(13).fontColor($r('app.color.brand_text'))
-            SymbolGlyph($r('sys.symbol.chevron_down')).fontSize('12vp').fontColor([$r('app.color.brand_text')])
-          }.height(32).padding({ left: 8, right: 2 }).onClick(() => { this.team = !this.team })
-            .accessibilityText(this.team ? '共享空间，切换到个人空间' : '个人空间，切换到共享空间')
-        }
-      }.width('100%').padding({ left: 3, right: 3 })
-      Row({ space: 10 }) {
-        this.shortcut('recent')
-        this.shortcut('people')
-        this.shortcut('places')
-        this.shortcut('tags')
-      }.width('100%')
+    Row({ space: 10 }) {
+      this.shortcut('recent')
+      this.shortcut('people')
+      this.shortcut('places')
+      this.shortcut('tags')
     }.width('100%')
   }
 }
@@ -170,7 +157,7 @@ export struct SmartGroups {
           .fontColor($r('app.color.brand_text'))
       } else {
         SymbolGlyph(symbolFor(this.view.kind)).fontSize('23vp')
-          .fontColor([$r('app.color.brand_text')])
+          .fontColor([$r('app.color.icon_accent')])
       }
     }.width(side).height(side).borderRadius(this.view.kind === 'people' ? side / 2 : 12)
       .clip(true).backgroundColor($r('app.color.bg_chip'))
@@ -201,7 +188,7 @@ export struct SmartGroups {
         if (group.count >= 0) {
           Text(group.count + ' 项').fontSize(13).fontColor($r('app.color.text_muted'))
         }
-        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize('14vp').fontColor([$r('app.color.text_muted')])
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize('14vp').fontColor([$r('app.color.icon_muted')])
       }.width('100%').padding(12).borderRadius(16).backgroundColor($r('app.color.bg_surface'))
         .onClick(() => this.select(group))
     }
@@ -211,7 +198,7 @@ export struct SmartGroups {
   status() {
     Column({ space: 12 }) {
       if (this.loading) {
-        LoadingProgress().width(30).height(30).color($r('app.color.brand_accent'))
+        LoadingProgress().width(30).height(30).color($r('app.color.icon_accent'))
       } else if (this.error || this.more) {
         if (this.error) {
           Text(this.error).fontSize(14).fontColor($r('app.color.error_text')).textAlign(TextAlign.Center)

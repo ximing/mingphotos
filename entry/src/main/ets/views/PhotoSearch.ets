@@ -1,3 +1,4 @@
+import { SymbolGlyphModifier } from '@kit.ArkUI'
 import { EmptyPhotos } from './BrandArt'
 import { Frame, PhotoAlbum, isSessionExpired, merge, two } from '../core/Library'
 import { Library } from '../core/Media'
@@ -144,14 +145,15 @@ export struct PhotoSearch {
   field() {
     Row({ space: 8 }) {
       Button({ type: ButtonType.Circle }) {
-        SymbolGlyph($r('sys.symbol.arrow_left')).fontSize('21vp').fontColor([$r('app.color.text_primary')])
+        SymbolGlyph($r('sys.symbol.arrow_left')).fontSize('21vp').fontColor([$r('app.color.icon_accent')])
       }.width(40).height(40).backgroundColor(Color.Transparent).accessibilityText('返回')
         .onClick(() => { this.input.stopEditing(); this.back() })
       TextInput({ text: this.draft, placeholder: this.placeholder(), controller: this.input })
         .layoutWeight(1).height(44).fontSize(16).maxLength(120)
         .fontColor($r('app.color.text_primary')).placeholderColor($r('app.color.text_muted'))
         .backgroundColor($r('app.color.bg_input')).caretColor($r('app.color.brand_accent'))
-        .enterKeyType(EnterKeyType.Search).cancelButton({ style: CancelButtonStyle.INPUT })
+        .enterKeyType(EnterKeyType.Search)
+        .cancelButton({ style: CancelButtonStyle.INPUT, icon: new SymbolGlyphModifier().fontColor([$r('app.color.icon_accent')]) })
         .onChange((value: string) => {
           if (value !== this.draft) {
             this.draft = value
@@ -282,7 +284,7 @@ export struct PhotoSearch {
                 Thumb({ library: this.library, item: hit.cover, compact: true })
               } else {
                 SymbolGlyph($r('sys.symbol.picture_on_square')).fontSize('24vp')
-                  .fontColor([$r('app.color.brand_text')])
+                  .fontColor([$r('app.color.icon_accent')])
               }
             }.width(64).height(64).borderRadius(this.scope === 'people' ? 32 : 10).clip(true)
               .backgroundColor($r('app.color.bg_thumb'))
@@ -292,14 +294,14 @@ export struct PhotoSearch {
               Text(hit.subtitle).fontSize(13).fontColor($r('app.color.text_muted'))
                 .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
             }.layoutWeight(1).alignItems(HorizontalAlign.Start)
-            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize('16vp').fontColor([$r('app.color.text_muted')])
+            SymbolGlyph($r('sys.symbol.chevron_right')).fontSize('16vp').fontColor([$r('app.color.icon_muted')])
           }.width('100%').onClick(() => this.select(hit))
         }
       }, (hit: NameHit) => hit.key)
       ListItem() {
         Column({ space: 12 }) {
           if (this.loading) {
-            LoadingProgress().width(30).height(30).color($r('app.color.brand_accent'))
+            LoadingProgress().width(30).height(30).color($r('app.color.icon_accent'))
           } else if (this.error || this.more) {
             if (this.error) { Text(this.error).fontSize(14).fontColor($r('app.color.error_text')) }
             Button(this.error ? '重试' : '查找下一页').fontSize(14).onClick(() => this.load())

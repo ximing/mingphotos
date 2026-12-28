@@ -1,11 +1,11 @@
 import { PrivacySheet } from '../views/PrivacySheet'
-import { display } from '@kit.ArkUI'
+import { display, SymbolGlyphModifier } from '@kit.ArkUI'
 import { albumCapable, backupFor } from '../core/Backup'
 import { backupOwner, forgetBackup } from '../core/BackupStore'
 import { BackupQueue, TransferView } from '../core/Queue'
 import { TimeWindow, hingeFor, Hinge, navigationSize } from '../core/Discovery'
 import { loginLayout, SafeInsets } from '../core/Layout'
-import { BackupPane } from '../views/BackupPane'
+import { backupTitle, BackupPane } from '../views/BackupPane'
 import { common } from '@kit.AbilityKit'
 import { fileIo as fs } from '@kit.CoreFileKit'
 import { AccessDeniedError, Frame, PhotoAlbum, Selection, merge, isSessionExpired, LoginRejectedError } from '../core/Library'
@@ -794,7 +794,7 @@ struct Index {
   @Builder
   action(icon: Resource, label: string, run: () => void) {
     Button({ type: ButtonType.Circle }) {
-      SymbolGlyph(icon).fontSize('21vp').fontColor([$r('app.color.brand_text')])
+      SymbolGlyph(icon).fontSize('21vp').fontColor([$r('app.color.icon_accent')])
     }.width(40).height(40).accessibilityText(label).backgroundColor($r('app.color.bg_chip')).onClick(run)
   }
 
@@ -813,7 +813,7 @@ struct Index {
       justifyContent: this.rail() > 80 ? FlexAlign.Start : FlexAlign.Center, alignItems: ItemAlign.Center }) {
       SymbolGlyph(icon).fontSize('23vp')
         .fontWeight(this.tab === value ? FontWeight.Medium : FontWeight.Regular)
-        .fontColor([this.tab === value ? $r('app.color.brand_text') : $r('app.color.text_muted')])
+        .fontColor([this.tab === value ? $r('app.color.icon_accent') : $r('app.color.icon_muted')])
         .margin({ left: this.rail() > 80 ? 17 : 0, right: this.rail() > 80 ? 13 : 0, bottom: this.rail() > 80 ? 0 : 4 })
       Text(title).fontSize(this.rail() > 80 ? 16 : 12).fontWeight(this.tab === value ? FontWeight.Bold : FontWeight.Regular)
         .fontColor(this.tab === value ? $r('app.color.brand_text') : $r('app.color.text_muted'))
@@ -853,16 +853,77 @@ struct Index {
       .backgroundColor($r('app.color.bg_page'))
   }
 
-  private pageTitle(): string {
-    if (this.folderMode()) return this.photoView.folder?.name || '文件夹'
-    if (this.tab === ALBUMS) return this.smart.title() || this.album.name || '相册'
-    if (this.tab === 3) return this.showHistory ? '备份记录' : '手机备份'
-    return this.tab === 0 ? '照片' : this.tab === 1 ? '视频' : '回忆'
+  private selectedTeam(): boolean {
+    return this.tab === ALBUMS ? this.albumTeam : this.team
+  }
+
+  private selectSpace(index: number): void {
+    if (!this.connected || this.library?.demo || this.tab === 3 || (index !== 0 && index !== 1)) return
+    const team = index === 1
+    if (team === this.selectedTeam()) return
+    if (this.tab === ALBUMS) {
+      // Only smart albums and their search use the space. Shared and owned
+      // album lists are independent and must keep their scroll position.
+      this.albumTeam = team
+      return
+    }
+    this.team = team
+    this.photoView = new PhotoView(this.photoView.mode)
+    this.catalog = []
+    this.reset()
+  }
+
+  @Builder
+  spacePicker() {
+    Select([{ value: '个人空间' }, { value: '共享空间' }])
+      .selected(this.selectedTeam() ? 1 : 0)
+      .value(this.selectedTeam() ? '共享空间' : '个人空间')
+      .font({ size: this.headerWidth() < 360 ? 18 : 21, weight: FontWeight.Bold })
+      .fontColor($r('app.color.text_primary')).space(4)
+      .arrowModifier(new SymbolGlyphModifier().fontColor([$r('app.color.icon_accent')]))
+      .height(44).padding({ left: 0, right: 4 }).backgroundColor(Color.Transparent)
+      .menuBackgroundColor($r('app.color.bg_surface'))
+      .optionBgColor($r('app.color.bg_surface')).optionFontColor($r('app.color.text_primary'))
+      .selectedOptionBgColor($r('app.color.bg_chip')).selectedOptionFontColor($r('app.color.brand_text'))
+      .accessibilityText((this.tab === ALBUMS ? '智能相册空间，' : '切换空间，') +
+        (this.selectedTeam() ? '共享空间' : '个人空间'))
+      .onSelect((index: number) => this.selectSpace(index))
+  }
+
+  // Evaluate inside Text so changing task state, history, folder or group
+  // refreshes the title even when the surrounding row is reused.
+  @Builder
+  headerLabel(label: () => string) {
+    Text(label()).fontWeight(FontWeight.Bold).fontColor($r('app.color.text_primary'))
+      .minFontSize(16).maxFontSize(21).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).flexShrink(1)
+  }
+
+  @Builder
+  headerContent() {
+    Row() {
+      if (this.tab === 3) {
+        this.headerLabel(() => this.showHistory ? '备份记录' : backupTitle(this.transfer, this.library?.demo ?? false))
+      } else if (this.tab === ALBUMS && (this.smart.kind || this.album.id)) {
+        Row({ space: 5 }) {
+          this.headerLabel(() => this.smart.title() || this.album.name)
+          SymbolGlyph($r('sys.symbol.info_circle')).fontSize('16vp').fontColor([$r('app.color.icon_accent')])
+        }.height(44).accessibilityGroup(true)
+          .accessibilityText((this.smart.title() || this.album.name) + '，' +
+            (this.smart.kind ? this.smart.subtitle() : this.album.subtitle()))
+          .onClick(() => this.toast(this.smart.kind ? this.smart.subtitle() : this.album.subtitle()))
+      } else if (this.folderMode() && this.photoView.folder) {
+        this.headerLabel(() => this.photoView.folder?.name ?? '文件夹')
+      } else if (this.library?.demo) {
+        this.headerLabel(() => '离线演示')
+      } else if (this.connected) {
+        this.spacePicker()
+      }
+    }.height(44).layoutWeight(1).justifyContent(FlexAlign.Start)
   }
 
   @Builder
   topArea() {
-    Row({ space: 8 }) {
+    Row({ space: this.headerWidth() < 360 ? 3 : 7 }) {
       if (this.tab === 0 && this.photoView.parent) {
         this.action($r('sys.symbol.arrow_left'), this.folderMode() ? '返回上级文件夹' : '返回上一级时间视图',
           () => this.backPhotos())
@@ -871,31 +932,7 @@ struct Index {
       } else if (this.tab === ALBUMS && (this.album.id || this.smart.kind)) {
         this.action($r('sys.symbol.arrow_left'), this.smart.group ? '返回分组列表' : '返回相册列表', () => this.backAlbum())
       }
-      Column({ space: 4 }) {
-        Text(this.pageTitle())
-          .fontColor($r('app.color.text_primary')).fontWeight(FontWeight.Bold)
-          .minFontSize(16).maxFontSize(this.headerHeight() < 480 ? 22 : 28)
-          .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        if (this.tab === ALBUMS) {
-          Text(this.smart.kind ? this.smart.subtitle() : this.album.id ? this.album.subtitle() :
-            this.library?.demo ? '离线演示   /   帧藏' : '群晖相册')
-            .fontColor($r('app.color.text_muted')).fontSize(13)
-            .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
-        } else if (this.library?.demo || this.tab === 3) {
-          Text(this.library?.demo ? '离线演示   /   帧藏' : '仅备份到个人空间')
-            .fontColor($r('app.color.text_muted')).fontSize(13)
-        } else {
-          Row({ space: 5 }) {
-            Text(this.team ? '共享空间' : '个人空间').fontSize(14).fontColor($r('app.color.brand_text'))
-            SymbolGlyph($r('sys.symbol.chevron_down')).fontSize('13vp').fontColor([$r('app.color.brand_text')])
-          }.height(23).onClick(() => {
-            this.team = !this.team
-            this.photoView = new PhotoView(this.photoView.mode)
-            this.catalog = []
-            this.reset()
-          })
-        }
-      }.alignItems(HorizontalAlign.Start).layoutWeight(1)
+      this.headerContent()
       if (this.tab !== 3 && this.headerWidth() >= 480 &&
         (this.transfer.phase === 'running' || this.transfer.phase === 'failed' || this.transfer.phase === 'paused')) {
         Button(this.transfer.phase === 'running' ? '备份中' : this.transfer.phase === 'paused' ? '已暂停' : '备份需重试')
@@ -914,7 +951,8 @@ struct Index {
         })
       }
       this.action($r('sys.symbol.gearshape'), '连接设置', () => { this.settings = true })
-    }.width('100%').padding({ left: 19, right: 16, top: this.headerHeight() < 480 ? 5 : 16, bottom: 8 })
+    }.width('100%').padding({ left: this.headerWidth() < 360 ? 12 : 16, right: this.headerWidth() < 360 ? 10 : 14,
+      top: this.headerHeight() < 480 ? 3 : 8, bottom: 5 })
   }
 
   @Builder
@@ -966,7 +1004,7 @@ struct Index {
         }
         Column() {
           if (this.connected && this.tab === ALBUMS) {
-            Albums({ library: this.library, team: $albumTeam, revision: this.albumRevision, shared: $received,
+            Albums({ library: this.library, team: this.albumTeam, revision: this.albumRevision, shared: $received,
               visible: !this.album.id && !this.smart.kind,
               smart: (view: SmartView) => this.openSmart(view),
               open: (album: PhotoAlbum) => { this.album = album; this.reset() },
@@ -981,7 +1019,7 @@ struct Index {
             }
           }
           if (!this.connected) {
-            LoadingProgress().width(32).height(32).color($r('app.color.brand_text'))
+            LoadingProgress().width(32).height(32).color($r('app.color.icon_accent'))
           } else if (this.tab === 3) {
             BackupPane({ queue: this.queue, showHistory: $showHistory, albumsEnabled: this.supportsAlbums, state: this.transfer,
               targetHost: this.host, targetUser: this.account, demo: this.library?.demo ?? false })
@@ -1136,7 +1174,7 @@ struct Index {
       if (!this.library?.demo) {
         this.note('本机备份记录', '按当前连接保留已校验的文件版本、名称、大小、动态状态、时间和目标路径，另存最近一批手选清单供重试。不会保存图库临时授权。')
       }
-      this.note('桌面卡片', '「精选」最多 24 张。「精彩时刻」会自动缓存个人空间缩略图，最多 10 张、共 5 MiB。退出登录或切换账号时清除，并通知桌面刷新。')
+      this.note('桌面卡片', '「精选」最多手选 24 张。「精彩时刻」会从个人空间、共享空间和「共享给我」自动选片，最多缓存 45 张缩略图，共 22.5 MiB。桌面照片可能被旁人看到。人物取景只在本机处理当前组预览，不识别身份。退出登录或切换账号时清除缓存并通知桌面刷新。')
       this.note(this.library?.demo ? '退出演示' : '撤回同意与退出登录', this.library?.demo ?
         '退出后可连接群晖。演示不会上传文件。' : '确认退出即撤回本次联网同意，并清除本机已保存的登录凭据、备份记录和进度、视频标记和精选。下次登录可重新选择。正在发送的文件可能已写入群晖。')
       Button(this.library?.demo ? '退出演示，连接群晖' : '退出登录并清除本机记录')
@@ -1206,7 +1244,7 @@ struct Index {
         if (this.connected && this.search) {
           Stack({ alignContent: Alignment.TopStart }) {
             Column() {
-              PhotoSearch({ library: this.library, team: this.tab === ALBUMS ? this.albumTeam : this.team,
+              PhotoSearch({ library: this.library, team: this.selectedTeam(),
                 album: this.album, smart: this.smart, folder: this.folderMode() ? this.folderId : -1,
                 albums: this.tab === ALBUMS, received: this.received, videos: this.tab === 1,
                 revision: this.searchRevision, expired: () => this.promptReauth('search'),

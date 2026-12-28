@@ -69,7 +69,7 @@ struct Card {
           centerX: (crop?.pivotX ?? 50) + '%', centerY: (crop?.pivotY ?? 50) + '%'})
         .animation({duration: this.focusedPhoto === photo ? 1000 : 0, curve: Curve.EaseOut})
         .onComplete(() => this.loaded(photo))
-      Column().linearGradient({angle: 180, colors: [['#000D192A', 0], ['#D90D192A', 1]]})
+      Column().linearGradient({angle: 180, colors: [['#00171717', 0], ['#D9171717', 1]]})
         .width('100%').height('67%')
       Column({space: 4}) {
         Text(title).fontSize(15).fontWeight(FontWeight.Bold).fontColor('#FFFFFF').maxLines(1)

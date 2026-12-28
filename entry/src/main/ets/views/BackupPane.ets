@@ -151,8 +151,28 @@ struct HistoryList {
   }
 }
 
+export function backupTitle(state: TransferView, demo: boolean): string {
+  switch (state.phase) {
+    case 'checking': return '核对群晖已有照片'
+    case 'ready': return state.remaining ? '待备份  ·  ' + state.remaining + ' 项' : '按记录无需上传'
+    case 'running': return demo ? '正在演练' : '备份中'
+    case 'failed': return state.itemFailed ? '有一项需要重试' : '核对未完成'
+    case 'paused': return '已暂停'
+    case 'done': return demo ? '演练完成' : '已完成检查'
+    case 'picking': return '等待选择'
+    case 'albums': return '选择一个相册'
+    case 'unavailable': return '备份已暂停'
+    default: return demo ? '体验手机备份' : '备份到个人空间'
+  }
+}
+
 @Component
 export struct BackupPane {
+  private readonly choiceStyle: RadioStyle = {
+    checkedBackgroundColor: $r('app.color.icon_accent'),
+    uncheckedBorderColor: $r('app.color.icon_muted'),
+    indicatorColor: $r('app.color.bg_surface')
+  }
   queue?: BackupQueue
   @Link showHistory: boolean
   @Prop state: TransferView = new TransferView()
@@ -172,20 +192,6 @@ export struct BackupPane {
 
   private free(): boolean {
     return !this.state.logWaiting && !this.state.logBusy && ['idle', 'done', 'cancelled'].includes(this.state.phase)
-  }
-
-  private title(): string {
-    switch (this.state.phase) {
-      case 'checking': return '核对群晖已有照片'
-      case 'ready': return this.state.remaining ? '待备份  ·  ' + this.state.remaining + ' 项' : '按记录无需上传'
-      case 'running': return this.demo ? '正在演练' : '备份中'
-      case 'failed': return this.state.itemFailed ? '有一项需要重试' : '核对未完成'
-      case 'paused': return '已暂停'
-      case 'done': return this.demo ? '演练完成' : '已完成检查'
-      case 'picking': return '等待选择'
-      case 'albums': return '选择一个相册'
-      default: return this.demo ? '体验手机备份' : '备份到个人空间'
-    }
   }
 
   private pick(moving: boolean = false, recover: boolean = false): void {
@@ -260,6 +266,7 @@ export struct BackupPane {
         Text(detail).fontSize(13).lineHeight(18).fontColor($r('app.color.text_muted'))
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
       Radio({ value: value, group: 'sync-rule' }).checked(this.mode === value)
+        .radioStyle(this.choiceStyle)
         .onChange((on: boolean) => { if (on) this.mode = value })
     }.width('100%').padding(12).borderRadius(14)
       .backgroundColor(this.mode === value ? $r('app.color.bg_chip_active') : $r('app.color.bg_surface_soft'))
@@ -272,10 +279,11 @@ export struct BackupPane {
     this.hint('系统低于 HarmonyOS 6.0.2 时，请选“全部照片与视频”或自建相册。')
     ForEach(this.state.albums, (album: AssetAlbum, i: number) => {
       Row({space: 10}) {
-        SymbolGlyph($r('sys.symbol.picture')).fontSize('21vp').fontColor([$r('app.color.brand_text')])
+        SymbolGlyph($r('sys.symbol.picture')).fontSize('21vp').fontColor([$r('app.color.icon_accent')])
         Text(album.name).fontColor($r('app.color.text_primary')).layoutWeight(1).fontSize(15).maxLines(2)
         Text(album.count + ' 项').fontSize(12).fontColor($r('app.color.text_muted'))
         Radio({value: String(i), group: 'mobile-album'}).checked(this.choice === i)
+          .radioStyle(this.choiceStyle)
           .onChange((selected: boolean) => { if (selected) this.selectAlbum(i) })
       }.width('100%').padding(10).borderRadius(13)
         .backgroundColor(this.choice === i ? $r('app.color.bg_chip_active') : $r('app.color.bg_surface_soft')).onClick(() => this.selectAlbum(i))
@@ -348,23 +356,19 @@ export struct BackupPane {
   @Builder
   task() {
     Column({space: 14}) {
-      Row({space: 10}) {
-        SymbolGlyph($r('sys.symbol.cloud_and_arrow_up')).fontSize('25vp').fontColor([$r('app.color.brand_text')])
-        Text(this.title()).fontSize(20).fontColor($r('app.color.text_primary')).fontWeight(FontWeight.Bold).layoutWeight(1)
-      }.width('100%')
       Row({ space: 10 }) {
-        SymbolGlyph($r('sys.symbol.clock')).fontSize('20vp').fontColor([$r('app.color.brand_text')])
+        SymbolGlyph($r('sys.symbol.clock')).fontSize('20vp').fontColor([$r('app.color.icon_accent')])
         Text('备份记录').fontSize(15).fontColor($r('app.color.text_primary')).layoutWeight(1)
         Text(this.state.historyCount + ' 项').fontSize(14).fontColor($r('app.color.brand_text'))
-        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize('14vp').fontColor([$r('app.color.brand_text')])
+        SymbolGlyph($r('sys.symbol.chevron_right')).fontSize('14vp').fontColor([$r('app.color.icon_muted')])
       }.width('100%').padding(13).borderRadius(14).backgroundColor($r('app.color.bg_surface_muted'))
         .onClick(() => { this.tasks = false; this.showHistory = true })
       if (this.state.taskCount > 0) {
         Row({ space: 10 }) {
-          SymbolGlyph($r('sys.symbol.picture_on_square')).fontSize('20vp').fontColor([$r('app.color.brand_text')])
+          SymbolGlyph($r('sys.symbol.picture_on_square')).fontSize('20vp').fontColor([$r('app.color.icon_accent')])
           Text(this.state.prior && !this.state.automatic ? '上次任务明细' : '任务明细').fontSize(15).fontColor($r('app.color.text_primary')).layoutWeight(1)
           Text(this.state.taskCount + ' 项').fontSize(14).fontColor($r('app.color.brand_text'))
-          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize('14vp').fontColor([$r('app.color.brand_text')])
+          SymbolGlyph($r('sys.symbol.chevron_right')).fontSize('14vp').fontColor([$r('app.color.icon_muted')])
         }.width('100%').padding(13).borderRadius(14).backgroundColor($r('app.color.bg_surface_muted'))
           .onClick(() => { this.tasks = true; this.showHistory = true })
       }
@@ -383,7 +387,7 @@ export struct BackupPane {
       if (this.state.phase === 'albums') {
         this.albums()
       } else if (this.state.phase === 'picking') {
-        LoadingProgress().width(36).height(36).color($r('app.color.brand_accent'))
+        LoadingProgress().width(36).height(36).color($r('app.color.icon_accent'))
       } else {
         if (this.state.total && this.state.phase !== 'ready') {
           Row() {
@@ -486,7 +490,7 @@ export struct BackupPane {
       this.hint('同机重装后登录原群晖账号，若系统保留了目录信息，就能找回已同步的记录，无需手机原片。')
     }
     if (this.state.logBusy) {
-      LoadingProgress().width(28).height(28).color($r('app.color.brand_accent'))
+      LoadingProgress().width(28).height(28).color($r('app.color.icon_accent'))
     } else {
       if (this.state.logMessage) { this.hint(() => this.state.logMessage) }
       if (this.state.bindingWarning) {

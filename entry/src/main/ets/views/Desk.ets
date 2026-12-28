@@ -214,7 +214,7 @@ export struct Desk {
             Stack({ alignContent: Alignment.BottomStart }) {
               MemoryCover({ library: this.library, frame: f, cached: this.saved(f) })
               Column().width('100%').height('100%')
-                .linearGradient({ angle: 180, colors: [['#850D192A', 0], ['#000D192A', 0.4], ['#130D192A', 0.6], ['#BA0D192A', 1]] })
+                .linearGradient({ angle: 180, colors: [['#85171717', 0], ['#00171717', 0.4], ['#13171717', 0.6], ['#BA171717', 1]] })
               Column({ space: 4 }) {
                 Text('精彩时刻').fontSize(19).fontColor(Color.White).fontWeight(FontWeight.Bold)
                   .height(42).margin({ right: 50 }).maxLines(1)
@@ -257,7 +257,7 @@ export struct Desk {
           Text('精彩时刻').fontWeight(FontWeight.Bold).fontSize(19)
             .fontColor($r('app.color.text_primary'))
           if (this.loading) {
-            LoadingProgress().width(27).height(27).color($r('app.color.brand_accent'))
+            LoadingProgress().width(27).height(27).color($r('app.color.icon_accent'))
           } else {
             Text('暂无可推荐的照片')
               .fontColor($r('app.color.text_secondary')).fontSize(14).textAlign(TextAlign.Center)
@@ -315,7 +315,7 @@ export struct Desk {
           if (this.selecting && this.pickerCount && !this.warning) this.load()
         })
       if (this.loading) {
-        LoadingProgress().width(26).height(26).color($r('app.color.brand_accent'))
+        LoadingProgress().width(26).height(26).color($r('app.color.icon_accent'))
       } else if (this.warning || (!this.pickerCount && this.more)) {
         Button(this.warning ? '重试' : '继续查找照片').height(36).onClick(() => this.load())
           .backgroundColor($r('app.color.brand_accent')).fontColor($r('app.color.brand_on_accent'))
@@ -338,7 +338,7 @@ export struct Desk {
                 .backgroundColor($r('app.color.brand_accent')).fontColor($r('app.color.brand_on_accent'))
             }
             Row({ space: 8 }) {
-              SymbolGlyph($r('sys.symbol.heart_fill')).fontSize('18vp').fontColor([$r('app.color.brand_warm')])
+              SymbolGlyph($r('sys.symbol.heart_fill')).fontSize('18vp').fontColor([$r('app.color.icon_accent')])
               Text('精选').fontSize(19).fontWeight(FontWeight.Bold).fontColor($r('app.color.text_primary'))
               Text(this.picks.length + ' / 24').fontSize(13).fontColor($r('app.color.text_muted')).layoutWeight(1)
               Button('选择照片').fontSize(13).height(38).padding({ left: 14, right: 14 })

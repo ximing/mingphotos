@@ -8,7 +8,7 @@ import { SmartView } from '../core/Smart'
 @Component
 export struct Albums {
   library?: Library
-  @Link team: boolean
+  @Prop team: boolean = false
   smart: (view: SmartView) => void = () => {}
   @State private compact: boolean = false
   @Prop @Watch('refresh') revision: number = 0
@@ -85,7 +85,7 @@ export struct Albums {
           Thumb({ library: this.library, item: album.cover, compact: true })
         } else {
           SymbolGlyph(this.shared ? $r('sys.symbol.person_2') : $r('sys.symbol.picture_on_square'))
-            .fontSize('29vp').fontColor([$r('app.color.brand_text')])
+            .fontSize('29vp').fontColor([$r('app.color.icon_accent')])
         }
       }.width(74).height(74).borderRadius(12).clip(true).backgroundColor($r('app.color.bg_surface_soft'))
       Column({ space: 6 }) {
@@ -97,21 +97,21 @@ export struct Albums {
             Text('·').fontSize(13).fontColor($r('app.color.text_muted'))
           }
           if (album.shared) {
-            SymbolGlyph($r('sys.symbol.person_2')).fontSize('14vp').fontColor([$r('app.color.brand_text')])
+            SymbolGlyph($r('sys.symbol.person_2')).fontSize('14vp').fontColor([$r('app.color.icon_accent')])
           }
           Text(album.sharingLabel()).fontSize(13).layoutWeight(1)
             .fontColor(album.shared ? $r('app.color.brand_text') : $r('app.color.text_muted'))
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         }.width('100%')
       }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize('16vp').fontColor([$r('app.color.text_muted')])
+      SymbolGlyph($r('sys.symbol.chevron_right')).fontSize('16vp').fontColor([$r('app.color.icon_muted')])
     }.width('100%').padding({ top: 10, bottom: 10, left: 10, right: 16 }).borderRadius(18)
       .backgroundColor($r('app.color.bg_surface')).onClick(() => this.open(album))
   }
 
   build() {
     Column({ space: this.compact ? 7 : 14 }) {
-      SmartShelf({ library: this.library, team: $team, revision: this.revision,
+      SmartShelf({ library: this.library, team: this.team, revision: this.revision,
         compact: this.compact, select: this.smart })
       Row({ space: 8 }) {
         this.filter('共享给我', true)
@@ -124,7 +124,7 @@ export struct Albums {
         ListItem() {
           Column({ space: 14 }) {
             if (this.loading) {
-              LoadingProgress().width(32).height(32).color($r('app.color.brand_accent'))
+              LoadingProgress().width(32).height(32).color($r('app.color.icon_accent'))
             } else if (this.error) {
               Text(this.error).fontSize(14).fontColor($r('app.color.error_text')).textAlign(TextAlign.Center)
               Button('重新载入').fontSize(14).backgroundColor($r('app.color.brand_accent'))

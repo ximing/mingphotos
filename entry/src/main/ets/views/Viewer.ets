@@ -272,7 +272,7 @@ struct Still {
           })
       }
       if (this.waiting) {
-        LoadingProgress().width(32).height(32).color($r('app.color.brand_accent'))
+        LoadingProgress().width(32).height(32).color($r('app.color.icon_accent'))
       }
       if (this.error) {
         Text(this.error).padding(14).fontColor($r('app.color.error_text')).fontSize(14)
@@ -383,8 +383,9 @@ export struct Viewer {
   @Builder
   round(icon: Resource, label: string, action: () => void, liked: boolean = false) {
     Button({ type: ButtonType.Circle }) {
-      SymbolGlyph(icon).fontSize('22vp').fontColor([liked ? $r('app.color.brand_warm') : $r('app.color.brand_text')])
-    }.width(44).height(44).backgroundColor($r('app.color.bg_chip')).accessibilityText(label)
+      SymbolGlyph(icon).fontSize('22vp').fontColor([$r('app.color.icon_accent')])
+    }.width(44).height(44).backgroundColor(liked ? $r('app.color.bg_chip_active') : $r('app.color.bg_chip'))
+      .accessibilityText(label)
       .onClick(action)
   }
 

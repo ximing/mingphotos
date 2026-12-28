@@ -6,6 +6,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
+import { pageHandlers } from './page-fixture.mjs'
 import { Photos, Frame, day, clock, duration, endpoint, localIp, frameFrom, merge, strips, galleryColumns,
   checkedRange, daily, companion, movieOffset, sampleFrames, PAGE_SIZE, isImage } from '../entry/src/main/ets/core/Library.ts'
 
@@ -1249,5 +1250,71 @@ test('expired login requiring OTP shows the form, only wrong credentials drop th
     assert.match(controller.loginError,code===403?/验证码/:/密码/)
     assert.deepEqual(calls(),['list_with_filter','login'])
     assert.deepEqual(writes,code===403?[]:['clear'])
+  }
+})
+
+// Exercise the same change handler as the title-bar Select. Selecting the
+// active option must not start another load or discard a navigation stack.
+async function spaceController(tab) {
+  const page = await pageHandlers('pages/Index', ['selectedTeam', 'selectSpace'], { PhotoView, ALBUMS: 4 })
+  return Object.assign(page, {
+    connected: true,
+    library: { demo: false },
+    tab,
+    team: false,
+    albumTeam: false,
+    received: true,
+    catalog: [1],
+    photoView: new PhotoView('year').zoom(1234),
+    loads: 0,
+    reset() {
+      this.loads++
+    }
+  })
+}
+
+test('photo, video and memory space changes drop stale ranges once, keeping the selected mode', async () => {
+  for (const tab of [0, 1, 2]) {
+    const main = await spaceController(tab)
+    const view = main.photoView
+    for (const choice of [0, -1, 2]) main.selectSpace(choice)
+    assert.equal(main.loads, 0)
+    assert.equal(main.photoView, view)
+    main.selectSpace(1)
+    main.selectSpace(1)
+    assert.equal(main.loads, 1)
+    assert.equal(main.selectedTeam(), true)
+    assert.equal(main.photoView.mode, 'month')
+    assert.equal(main.photoView.parent, undefined)
+    assert.deepEqual(main.photoView.ranges(), [])
+    assert.deepEqual(main.catalog, [])
+    main.selectSpace(0)
+    assert.equal(main.selectedTeam(), false)
+    assert.equal(main.loads, 2)
+  }
+})
+
+test('smart album space stays independent of the timeline, received filter and album list', async () => {
+  const main = await spaceController(4)
+  const view = main.photoView
+  main.selectSpace(1)
+  assert.equal(main.selectedTeam(), true)
+  assert.equal(main.team, false)
+  assert.equal(main.received, true)
+  assert.equal(main.photoView, view)
+  assert.deepEqual(main.catalog, [1])
+  assert.equal(main.loads, 0)
+  main.received = false
+  main.selectSpace(0)
+  assert.equal(main.received, false)
+  assert.equal(main.loads, 0)
+})
+
+test('no media space changes from backup, offline preview or after disconnection', async () => {
+  for (const state of [{ tab: 3 }, { library: { demo: true } }, { connected: false }]) {
+    const main = Object.assign(await spaceController(0), state)
+    main.selectSpace(1)
+    assert.equal(main.team, false)
+    assert.equal(main.loads, 0)
   }
 })

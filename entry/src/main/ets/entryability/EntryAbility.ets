@@ -25,7 +25,7 @@ export default class EntryAbility extends UIAbility {
     if (!this.mainWindow) return
     const isDark = colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK
     try {
-      const content = isDark ? '#F1F5FC' : '#15263F'
+      const content = isDark ? '#F8F3EF' : '#2C231E'
       this.mainWindow.setWindowSystemBarProperties({
         statusBarColor: '#00000000',
         navigationBarColor: '#00000000',

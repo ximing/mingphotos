@@ -248,7 +248,7 @@ export struct Player {
         .width('100%').height('100%').backgroundColor($r('app.color.bg_page'))
       if (this.state === 'loading') {
         Column({ space: 14 }) {
-          LoadingProgress().color($r('app.color.brand_accent')).width(34).height(34)
+          LoadingProgress().color($r('app.color.icon_accent')).width(34).height(34)
           Text(this.embedded ? '正在检查原图中的短片' : '正在载入…').fontSize(13).fontColor($r('app.color.text_primary'))
         }.width('100%').height('100%').justifyContent(FlexAlign.Center)
       } else if (this.message) {
@@ -272,9 +272,14 @@ export struct Player {
                   .onClick(() => this.mark(Math.floor(Math.min(this.playhead, Math.max(0, this.length - 1)) / 1000), false))
                 ForEach(this.marks, (s: number) => {
                   Row({ space: 5 }) {
-                    Button('▶ ' + duration(s)).fontSize(12).height(32).fontColor($r('app.color.text_primary')).backgroundColor(Color.Transparent)
+                    Button() {
+                      Row({ space: 4 }) {
+                        SymbolGlyph($r('sys.symbol.play_fill')).fontSize('12vp').fontColor([$r('app.color.icon_accent')])
+                        Text(duration(s)).fontSize(12).fontColor($r('app.color.text_primary'))
+                      }
+                    }.height(32).padding({ left: 12, right: 6 }).backgroundColor(Color.Transparent)
                       .onClick(() => this.jump(s)).accessibilityText('从标记前 3 秒开始回放 ' + duration(s))
-                    Button({ type: ButtonType.Circle }) { SymbolGlyph($r('sys.symbol.xmark')).fontSize('13vp').fontColor([$r('app.color.brand_text')]) }
+                    Button({ type: ButtonType.Circle }) { SymbolGlyph($r('sys.symbol.xmark')).fontSize('13vp').fontColor([$r('app.color.icon_accent')]) }
                       .width(30).height(30).backgroundColor(Color.Transparent).margin({ right: 2 })
                       .accessibilityText('移除标记 ' + duration(s)).onClick(() => this.mark(s, true))
                   }.backgroundColor($r('app.color.bg_surface')).borderRadius(18)
@@ -305,7 +310,7 @@ export struct Player {
           Row({ space: 6 }) {
             Button({ type: ButtonType.Circle }) {
               SymbolGlyph(this.state === 'playing' ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
-                .fontSize('21vp').fontColor([$r('app.color.brand_text')])
+                .fontSize('21vp').fontColor([$r('app.color.icon_accent')])
             }.width(42).height(42).backgroundColor(Color.Transparent)
             .accessibilityText(this.state === 'playing' ? '暂停' : '播放').onClick(() => this.switchState())
             Text(duration(this.playhead / 1000)).fontSize(12).fontColor($r('app.color.text_primary'))
@@ -321,7 +326,7 @@ export struct Player {
               })
             Text(duration(this.length / 1000)).fontSize(12).fontColor($r('app.color.text_primary'))
             Button({ type: ButtonType.Circle }) {
-              SymbolGlyph($r('sys.symbol.xmark')).fontSize('17vp').fontColor([$r('app.color.brand_text')])
+              SymbolGlyph($r('sys.symbol.xmark')).fontSize('17vp').fontColor([$r('app.color.icon_accent')])
             }.width(38).height(38).backgroundColor(Color.Transparent).accessibilityText('返回封面')
             .onClick(() => this.onExit())
           }.width('100%').height(62).padding({ left: 10, right: 10 }).backgroundColor($r('app.color.bg_page'))
