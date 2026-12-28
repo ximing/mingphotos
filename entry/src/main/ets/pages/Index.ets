@@ -8,7 +8,7 @@ import { loginLayout, SafeInsets } from '../core/Layout'
 import { BackupPane } from '../views/BackupPane'
 import { common } from '@kit.AbilityKit'
 import { fileIo as fs } from '@kit.CoreFileKit'
-import { Frame, PhotoAlbum, Selection, merge, isSessionExpired, LoginRejectedError } from '../core/Library'
+import { AccessDeniedError, Frame, PhotoAlbum, Selection, merge, isSessionExpired, LoginRejectedError } from '../core/Library'
 import { Library, saveFile, discard } from '../core/Media'
 import { readDiag, clearDiag, recordDiag } from '../core/Diag'
 import { Picks } from '../widget/Picks'
@@ -712,6 +712,20 @@ struct Index {
     else this.toast('卡片照片已更换，请返回桌面重试')
   }
 
+  private async findSelection(library: Library, p: Selection): Promise<Frame | undefined> {
+    if (!p.sharedAlbum) {
+      const result = await library.page(p.team, false, 0, p.id)
+      return result.frames.length === 1 ? result.frames[0] : undefined
+    }
+    // A cold launch has no invitation in memory. Resolve it again by album
+    // ID, never through a guessed personal or team item with the same ID.
+    const page = await library.albums(true, p.albumOffset ?? 0)
+    const album = page.albums.find((a: PhotoAlbum) => a.id === p.sharedAlbum && a.received && !a.expired)
+    if (!album) throw new AccessDeniedError('共享相册已变更或无权访问')
+    const batch = await library.albumItems(album.id, p.itemOffset ?? 0, true)
+    return batch.frames.find((f: Frame) => f.selectionKey() === p.key && f.stamp === p.stamp)
+  }
+
   private async openSelection(p: Selection): Promise<void> {
     const library = this.library
     if (!library) return
@@ -720,20 +734,25 @@ struct Index {
     this.dismiss()
     this.changeTab(2)
     try {
-      const result = await library.page(p.team, false, 0, p.id)
+      const frame = await this.findSelection(library, p)
       if (id !== this.session || this.tab !== 2) return
-      if (result.frames.length !== 1 || result.frames[0].key() !== p.key ||
-          (!p.sample && result.frames[0].stamp !== p.stamp)) {
+      if (!frame || frame.selectionKey() !== p.key || (!p.sample && frame.stamp !== p.stamp)) {
+        this.book?.unavailable(p, false)
+        this.recommendations = this.book?.recommendations() ?? []
         this.toast('原片已移动、更新或无权访问')
         return
       }
-      this.single = result.frames
+      this.single = [frame]
       this.active = 0
     } catch (e) {
       if (id === this.session) {
         if (!library.demo && isSessionExpired(e)) {
           this.promptReauth('selection', p)
         } else {
+          if (e instanceof AccessDeniedError) {
+            this.book?.unavailable(p, true)
+            this.recommendations = this.book?.recommendations() ?? []
+          }
           this.toast((e as Error).message)
         }
       }
@@ -750,7 +769,7 @@ struct Index {
       await this.book.toggle(f, this.library)
       if (id !== this.session) return
       this.selected = this.book.items()
-      if (!this.selectingPicks) this.toast(this.selected.some((p: Selection) => p.key === f.key()) ? '已加入精选' : '已移出精选')
+      if (!this.selectingPicks) this.toast(this.selected.some((p: Selection) => p.key === f.selectionKey()) ? '已加入精选' : '已移出精选')
     } catch (e) {
       if (this.session === id) {
         if (!this.library.demo && isSessionExpired(e)) {
@@ -977,6 +996,7 @@ struct Index {
               picks: this.selected,
               selecting: $selectingPicks,
               recommendations: this.recommendations,
+              reread: () => { this.recommendations = this.book?.recommendations() ?? [] },
               pathFor: (p: Selection) => this.book?.pathFor(p) ?? '',
               open: (p: Selection) => this.openSelection(p),
               remove: (p: Selection) => this.remove(p),

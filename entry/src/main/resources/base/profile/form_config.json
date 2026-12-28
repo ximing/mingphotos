@@ -13,6 +13,7 @@
       "isDefault": true,
       "updateEnabled": true,
       "scheduledUpdateTime": "08:30",
+      "multiScheduledUpdateTime": "08:30,12:30,18:30",
       "updateDuration": 0,
       "defaultDimension": "2*2",
       "supportDimensions": [

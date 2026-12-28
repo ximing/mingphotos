@@ -1,7 +1,7 @@
 import { sampleImage } from '../core/Sample'
 import { fileUri } from '@kit.CoreFileKit'
 import { day, Frame, galleryColumns, isSessionExpired, merge, Selection } from '../core/Library'
-import { calendarDay, moments, momentQueue, yearsAgo } from '../core/Memories'
+import { batchSize, moments, momentQueue, momentSlot, nextMoment, yearsAgo } from '../core/Memories'
 import { Library } from '../core/Media'
 import { storyHeight } from '../core/Layout'
 import { Feed, Thumb } from './Feed'
@@ -50,6 +50,7 @@ export struct Desk {
   @Prop picks: Selection[] = []
   @Link @Watch('selectionChanged') selecting: boolean
   @Prop @Watch('refreshCatalog') recommendations: Selection[] = []
+  reread: () => void = () => {}
   pathFor: (p: Selection) => string = () => ''
   open: (p: Selection) => void = () => {}
   remove: (p: Selection) => void = () => {}
@@ -85,15 +86,26 @@ export struct Desk {
   }
 
   resume(): void {
-    if (this.visible && calendarDay(new Date()) !== calendarDay(this.now)) this.reload()
+    if (!this.visible) return
+    const now = new Date()
+    if (momentSlot(now) !== momentSlot(this.now)) {
+      this.now = now
+      this.reread()
+      this.rebuild(false)
+    }
+    this.schedule()
+  }
+
+  private schedule(): void {
+    clearTimeout(this.timer)
+    const now = new Date()
+    this.timer = setTimeout(() => this.resume(), nextMoment(now) - now.getTime() + 500)
   }
 
   reload(): void {
     ++this.sequence
     this.now = new Date()
-    clearTimeout(this.timer)
-    const midnight = new Date(this.now.getFullYear(), this.now.getMonth(), this.now.getDate() + 1)
-    this.timer = setTimeout(() => this.resume(), midnight.getTime() - this.now.getTime() + 1000)
+    this.schedule()
     this.warning = ''
     this.loading = false
     this.more = true
@@ -132,21 +144,31 @@ export struct Desk {
   refreshCatalog(): void { this.rebuild() }
 
   private rebuild(keepPlace: boolean = true): void {
-    const previous = keepPlace ? this.candidate()?.key() : ''
-    const available = moments(this.frames.concat(this.recent), this.team, this.now)
-    const pool = momentQueue(this.recommendations, this.now)
-    const fromCard: Frame[] = []
-    for (const p of pool) {
-      const hit = available.find((f: Frame) => f.key() === p.key && f.stamp === p.stamp)
-      if (hit) fromCard.push(hit)
+    const previous = keepPlace ? this.candidate()?.selectionKey() : ''
+    const cached = this.team ? this.recommendations.filter((p: Selection) => p.team && !p.sharedAlbum) : this.recommendations
+    const pool = momentQueue(cached, this.now).slice(0, batchSize)
+    if (pool.length) {
+      // Distant dates and received albums may never have been browsed on
+      // this device. Show the bound preview and resolve metadata on tap.
+      this.photos = pool.map((p: Selection) => {
+        const f = new Frame()
+        f.id = p.id
+        f.team = p.team
+        f.stamp = p.stamp
+        f.sharedAlbum = p.sharedAlbum ?? 0
+        f.albumOffset = p.albumOffset ?? 0
+        f.itemOffset = p.itemOffset ?? 0
+        return f
+      })
+    } else {
+      this.photos = moments(this.frames.concat(this.recent), this.team, this.now).slice(0, 10)
     }
-    this.photos = (fromCard.length ? fromCard : available).slice(0, 10)
-    this.current = Math.max(0, this.photos.findIndex((f: Frame) => f.key() === previous))
+    this.current = Math.max(0, this.photos.findIndex((f: Frame) => f.selectionKey() === previous))
     this.storyFeed.update(this.photos)
   }
 
   private saved(f: Frame): string {
-    const hit = this.recommendations.find((p: Selection) => p.key === f.key() && p.stamp === f.stamp)
+    const hit = this.recommendations.find((p: Selection) => p.key === f.selectionKey() && p.stamp === f.stamp)
     return hit ? fileUri.getUriFromPath(this.pathFor(hit)) : ''
   }
 
@@ -165,11 +187,14 @@ export struct Desk {
 
   private showCandidate(): void {
     const frame = this.candidate()
-    if (frame) this.openFrame(frame)
+    if (!frame) return
+    const p = this.recommendations.find((item: Selection) => item.key === frame.selectionKey() && item.stamp === frame.stamp)
+    if (p) this.open(p)
+    else this.openFrame(frame)
   }
 
   private picked(f: Frame): boolean {
-    return this.picks.some((p: Selection) => p.key === f.key())
+    return this.picks.some((p: Selection) => p.key === f.selectionKey())
   }
 
   private choose(): void {
@@ -202,14 +227,14 @@ export struct Desk {
                     SymbolGlyph(f.video() ? $r('sys.symbol.play_fill') : $r('sys.symbol.livephoto'))
                       .fontSize('15vp').fontColor([Color.White])
                   }
-                  Text(day(f.stamp)).fontColor(Color.White).fontSize(14).fontWeight(FontWeight.Medium)
+                  Text((f.sharedAlbum ? '共享给我 · ' : f.team ? '共享空间 · ' : '') + day(f.stamp)).fontColor(Color.White).fontSize(14).fontWeight(FontWeight.Medium)
                 }
               }.alignItems(HorizontalAlign.Start).width('100%').height('100%')
                 .padding({ left: 16, top: 10, right: 12, bottom: 17 })
             }.width('100%').height('100%')
               .accessibilityText('精彩时刻 ' + day(f.stamp) + ' ' + f.name)
               .onClick(() => this.showCandidate())
-          }, (f: Frame) => this.sequence + ':' + f.key() + ':' + f.cache)
+          }, (f: Frame) => this.sequence + ':' + f.selectionKey() + ':' + this.saved(f) + ':' + f.cache)
         }.width('100%').height('100%').indicator(false).cachedCount(1)
           .vertical(false).disableSwipe(this.paused || this.photos.length < 2)
           .loop(this.photos.length > 1).index(this.current)
@@ -325,7 +350,7 @@ export struct Desk {
               .fontSize(13).fontColor($r('app.color.text_secondary')).width('100%').lineHeight(21)
             if (this.picks.length) { this.choices() }
             if (!this.isolated) {
-              Text('长按桌面上的帧藏图标，添加「精选」或自动选片的「精彩时刻」。桌面上的照片旁人也能看到。')
+              Text('长按帧藏图标添加卡片。「精彩时刻」从个人空间、共享空间和「共享给我」自动选片，每天分早、中、晚换组。桌面照片旁人也能看到。')
                 .fontSize(13).fontColor($r('app.color.text_muted')).width('100%').lineHeight(21)
             }
           }.padding({ left: 16, right: 16, top: 10, bottom: 25 }).width('100%')

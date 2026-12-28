@@ -99,7 +99,7 @@ export default class MomentForm extends FormExtensionAbility {
       const event = JSON.parse(message) as CardMessage
       const params = event.action === 'message' ? event.params : event
       if ((params?.action === 'next' || params?.action === 'batch' || params?.action === 'previous') && typeof params.current === 'string' &&
-        /^[dsp]\d+$/.test(params.current)) {
+        /^(?:a\d+_)?[dsp]\d+$/.test(params.current)) {
         new Picks(this.context.filesDir).advance(id, params.current, params.action)
       }
     } catch (_) {}

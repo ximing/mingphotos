@@ -321,7 +321,7 @@ export struct Viewer {
     const f = this.current()
     const kind = f.video() ? '视频' : (f.kind === 'live' ? '动态照片' : '照片')
     return kind + (f.width > 0 && f.height > 0 ? '  ·  ' + f.width + ' × ' + f.height : '') +
-      (f.size > 0 ? '  ·  ' + sizeLabel(f.size) : '') + (f.sample ? '  ·  离线演示' : f.team ? '  ·  共享空间' : '  ·  个人空间')
+      (f.size > 0 ? '  ·  ' + sizeLabel(f.size) : '') + (f.sample ? '  ·  离线演示' : f.sharedAlbum ? '  ·  共享给我' : f.team ? '  ·  共享空间' : '  ·  个人空间')
   }
 
   @State private at: number = 0
@@ -355,7 +355,7 @@ export struct Viewer {
 
   private current(): Frame { return this.frames[this.at] ?? new Frame() }
   private chosen(): boolean {
-    return this.picks.some((p: Selection) => p.key === this.current().key())
+    return this.picks.some((p: Selection) => p.key === this.current().selectionKey())
   }
   private paired(): Frame | undefined { return companion(this.current(), this.frames) }
   private playable(): Frame { return this.paired() ?? this.current() }

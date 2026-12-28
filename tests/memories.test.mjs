@@ -4,8 +4,8 @@ import { registerHooks, stripTypeScriptTypes } from 'node:module'
 import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
-import { Frame, sampleFrames } from '../entry/src/main/ets/core/Library.ts'
-import { calendarDay, momentQueue, moments, yearsAgo, desktopCandidates } from '../entry/src/main/ets/core/Memories.ts'
+import { AccessDeniedError, Frame, sampleFrames } from '../entry/src/main/ets/core/Library.ts'
+import { alignPool, archiveOffsets, calendarDay, momentQueue, momentSlot, moments, nextMoment, yearsAgo, desktopCandidates } from '../entry/src/main/ets/core/Memories.ts'
 
 const stamp = (y, m, d, h = 23) => Date.UTC(y, m - 1, d, h, 58) / 1000
 const now = new Date(2026, 11, 26, 0, 10)
@@ -39,24 +39,47 @@ test('moments prefer anniversaries, skip bursts, recently shown IDs and non-pers
   assert.deepEqual(moments(rows,true,now),[rows[6]])
 })
 
-test('a new calendar day changes the group entirely when ten cached photos are available', () => {
-  const cache=Array.from({length:10},(_,id)=>({key:'p'+id,stamp:stamp(2026,10,1)}))
-  const first=momentQueue(cache,now).slice(0,5)
-  assert.deepEqual(first,momentQueue(cache,now).slice(0,5))
-  assert.equal(new Set(first.concat(momentQueue(cache,new Date(2026,11,27)).slice(0,5))).size,10)
-  cache[1].stamp=stamp(2022,12,26)
-  assert.equal(momentQueue(cache,now)[0],cache[1])
+test('local slots cover nine distinct groups in three days, including recovery after skipped callbacks', () => {
+  const times = [8,12,18].flatMap(h=>[0,1,2].map(d=>new Date(2026,11,26+d,h,30))).sort((a,b)=>a-b)
+  const cache=Array.from({length:45},(_,i)=>({key:'p'+(i+1),stamp:stamp(2021,12,26)}))
+  const first=times[0]
+  const pool=alignPool(cache,first)
+  const shown=[]
+  for(const [i,at] of times.entries()){
+    assert.equal(momentSlot(at),momentSlot(first)+i)
+    assert.equal(momentSlot(new Date(at.getTime()-1)),momentSlot(at)-1)
+    assert.equal(nextMoment(new Date(at.getTime()-1)),at.getTime())
+    const group=momentQueue(pool,at).slice(0,5)
+    assert.deepEqual(group,cache.slice(i*5,i*5+5))
+    assert.deepEqual(momentQueue(pool,new Date(nextMoment(at)-1)).slice(0,5),group)
+    shown.push(...group)
+  }
+  assert.equal(new Set(shown).size,45)
+  assert.deepEqual(momentQueue(pool,new Date(2026,11,29,8,30)).slice(0,5),cache.slice(0,5))
+  cache[1].stamp=stamp(2019,6,1)
+  cache[0].stamp=stamp(2019,6,1)
+  assert.equal(momentQueue(pool,first)[0],cache[2])
 })
 
-test('daily rotation changes only the order with up to five photos and reuses only the necessary overlap otherwise',()=>{
-  const tomorrow=new Date(2026,11,27)
-  for(let count=1;count<=10;count++){
+test('smaller caches repeat only as needed between consecutive groups',()=>{
+  const morning=new Date(2026,11,26,8,30),noon=new Date(2026,11,26,12,30)
+  for(let count=1;count<=45;count++){
     const cache=Array.from({length:count},(_,i)=>({key:'p'+(i+1),stamp:stamp(2026,10,1)}))
-    const today=momentQueue(cache,now).slice(0,5)
-    const next=momentQueue(cache,tomorrow).slice(0,5)
-    assert.equal(new Set(today.concat(next)).size,count)
+    const today=momentQueue(cache,morning).slice(0,5)
+    const next=momentQueue(cache,noon).slice(0,5)
+    assert.equal(new Set(today.concat(next)).size,Math.min(count,10))
     if(count>1)assert.notEqual(today[0],next[0])
   }
+})
+
+test('historical candidates use at most two non-overlapping pages and vary by year and month',()=>{
+  const years=[2026,2025,2024,2023].map(year=>({year,months:[12,6].map(month=>({month,count:144}))}))
+  const offsets=archiveOffsets(years,72,now)
+  assert.equal(offsets.length,2)
+  assert.ok(offsets[0]>=288 && offsets[0]%288<144)
+  assert.notEqual(Math.floor(offsets[0]/288),Math.floor(offsets[1]/288))
+  assert.notDeepEqual(offsets,archiveOffsets(years,72,new Date(2026,11,29)))
+  assert.deepEqual(archiveOffsets([],72,now),[])
 })
 
 // Exercise the actual form lifecycle and persistent app/card handoff. Only
@@ -81,7 +104,19 @@ globalThis.zhencangMemoryKit = {
   fileIo: io,
   readLogin:async()=>nas?.login,
   Wire:class {
-    post(url,headers,body){return nas.post(new URLSearchParams(body))}
+    post(url,headers,body){
+      const args=new URLSearchParams(body)
+      if(args.get('api').startsWith('SYNO.FotoTeam.')||args.get('api').includes('Sharing')||
+        args.has('album_id')||args.has('passphrase')||args.get('api').endsWith('.Album')){
+        nas.extra.push(args)
+        return nas.shared(args)
+      }
+      return nas.post(args)
+    }
+    bytesWithCancel(url,headers,body) {
+      assert.equal(new URL(url).search,'')
+      return {promise:nas.bytes(new URLSearchParams(body))}
+    }
     bytes(url){return nas.bytes(new URL(url).searchParams)}
     close(){nas.closed++}
   },
@@ -226,6 +261,7 @@ test('both home-screen form definitions keep phone and wide sizes and daily upda
     assert.deepEqual(form.supportDimensions, ['2*2','2*4'])
     assert.equal(form.updateEnabled, true)
     assert.equal(form.scheduledUpdateTime, '08:30')
+    assert.equal(form.multiScheduledUpdateTime,form.name==='MemoryCard'?'08:30,12:30,18:30':undefined)
   }
 })
 
@@ -389,7 +425,7 @@ function remote(t) {
   book.enter(owner)
   const rows=Array.from({length:18},(_,i)=>({id:i+1,time:today-86400*i,type:'photo',
     additional:{thumbnail:{unit_id:100+i,cache_key:'v1'}}}))
-  nas={lists:[],images:[],closed:0,login:{session:{sid:'fixture',token:''}},
+  nas={lists:[],images:[],extra:[],shared:async()=>({success:true,data:{list:[]}}),closed:0,login:{session:{sid:'fixture',token:''}},
     async post(body){
       nas.lists.push(body.get('api')+':'+body.get('method')+':'+body.get('offset'))
       return {success:true,data:{list:rows}}
@@ -427,9 +463,10 @@ test('pinned automatic card fills without UI and shares bounded cache across res
   other.onUpdateForm('40')
   await Promise.all([ready(form),ready(other)])
   assert.deepEqual(nas.lists,['SYNO.Foto.Browse.Item:list_with_filter:0'])
-  assert.deepEqual(nas.images,Array(5).fill('SYNO.Foto.Thumbnail:sm'))
+  assert.deepEqual(nas.images,Array(18).fill('SYNO.Foto.Thumbnail:sm'))
   assert.equal(nas.closed,1)
-  assert.equal(read().items.length,5)
+  assert.deepEqual(nas.extra.map(a=>a.get('api')),['SYNO.FotoTeam.Browse.Item','SYNO.Foto.Sharing.Misc'])
+  assert.equal(read().items.length,18)
   assert.doesNotMatch(JSON.stringify(read()),/"sid"|"token"|"password"|filename/i)
   for(const id of ['40','41']){
     const data=sent.get(id)
@@ -448,19 +485,19 @@ test('pinned automatic card fills without UI and shares bounded cache across res
   reopened.onUpdateForm('40')
   await ready(reopened)
   assert.equal(nas.lists.length,1)
-  assert.equal(nas.images.length,5)
+  assert.equal(nas.images.length,18)
   for(let i=0;i<5;i++){
     stale()
     form.onUpdateForm('40')
     await ready(form)
     const files=fs.readdirSync(path.join(root,'desk')).filter(f=>f.startsWith('auto_'))
-    assert.equal(files.length,10)
+    assert.equal(files.length,18)
     assert.deepEqual(new Set(files),new Set(read().items.map(p=>p.file)))
-    assert.ok(files.reduce((n,file)=>n+fs.statSync(path.join(root,'desk',file)).size,0)<=5*1024*1024)
-    assert.equal(nas.images.length,5*(i+2))
+    assert.ok(files.reduce((n,file)=>n+fs.statSync(path.join(root,'desk',file)).size,0)<=45*512*1024)
+    assert.equal(nas.images.length,18)
   }
   form.onRemoveForm('40')
-  assert.equal(book.recommendations().length,10)
+  assert.equal(book.recommendations().length,18)
   form.onRemoveForm('41')
   assert.deepEqual(book.recommendations(),[])
   assert.equal(book.items()[0].key,'s90')
@@ -472,7 +509,7 @@ test('a scheduled refresh stays local for 72 hours with several photos, 24 hours
   add()
   await ready(form)
   const initial=read()
-  assert.equal(initial.items.length,5)
+  assert.equal(initial.items.length,18)
   for(const [size,hours] of [[5,72],[1,24]]){
     const data=read()
     data.items=data.items.slice(0,size)
@@ -517,7 +554,7 @@ test('no session, missing address, demo, or wrong owner cannot fetch. Expiry pre
   form.onUpdateForm('40')
   await ready(form)
   assert.equal(nas.lists.length,2)
-  assert.equal(nas.images.length,5)
+  assert.equal(nas.images.length,18)
   assert.equal(sent.get('40').slides,photos)
   book.enter('demo')
   form.onUpdateForm('40')
@@ -616,10 +653,10 @@ test('the one visible story opens and selects the current image, independent of 
     assert.notEqual(start,-1)
     return desk.slice(start,desk.indexOf('\n  }',start)+4)
   })
-  const source=stripTypeScriptTypes('export default function create(moments,momentQueue){return new class {\n'+methods.join('\n')+'\n}}')
+  const source=stripTypeScriptTypes('export default function create(moments,momentQueue,Frame,batchSize){return new class {\n'+methods.join('\n')+'\n}}')
   const {default:create}=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'))
   const actions=[]
-  const view=create(moments,momentQueue)
+  const view=create(moments,momentQueue,Frame,5)
   Object.assign(view,{frames:sampleFrames(now),team:false,now,recent:[],photos:[],recommendations:[],
     storyFeed:{update:rows=>actions.push(rows.length)},openFrame:f=>actions.push(f.key()),
     onToggle:f=>actions.push(f.key()),load:()=>actions.push('picker')})
@@ -633,6 +670,12 @@ test('the one visible story opens and selects the current image, independent of 
   view.displayed(12)
   view.rebuild()
   assert.equal(view.candidate(),next)
+  view.recommendations=alignPool([{key:'a5_p1',sharedAlbum:5,team:false,id:1,file:'f',stamp:stamp(2024,10,3)}],now)
+  view.open=p=>actions.push('open '+p.key)
+  view.rebuild(false)
+  assert.equal(view.photos.length,1)
+  view.showCandidate()
+  assert.equal(actions.at(-1),'open a5_p1')
   view.choose()
   view.selectionChanged()
   assert.ok(view.selecting)
@@ -675,7 +718,7 @@ test('lock-screen, unrecognized and transient forms never start a recommendation
   assert.deepEqual(nas.lists,[])
 })
 
-test('only low-yield pages need a second list, oversized previews and expired copies cannot displace a working set',async t=>{
+test('a missing date index falls back to the second page, oversized previews and expired copies cannot displace a working set',async t=>{
   const {form,book,add,stale,rows,read}=remote(t)
   const first=nas.post
   nas.post=async q=>{
@@ -685,9 +728,10 @@ test('only low-yield pages need a second list, oversized previews and expired co
   }
   add()
   await ready(form)
-  assert.equal(nas.lists.length,2)
-  assert.ok(nas.lists[1].endsWith(':72'))
-  assert.equal(nas.images.length,5)
+  assert.equal(nas.lists.length,3)
+  assert.ok(nas.lists[1].includes('Timeline'))
+  assert.ok(nas.lists[2].endsWith(':72'))
+  assert.equal(nas.images.length,18)
   const saved=read().items
   nas.post=first
   for(const row of rows)row.additional.thumbnail.cache_key='edited'
@@ -696,7 +740,7 @@ test('only low-yield pages need a second list, oversized previews and expired co
   nas.bytes=async()=>{downloads++;return new ArrayBuffer(512*1024+1)}
   form.onUpdateForm('40')
   await ready(form)
-  assert.equal(downloads,5)
+  assert.equal(downloads,18)
   assert.deepEqual(book.recommendations(),saved)
   stale()
   nas.post=async()=>({success:true,data:{list:[]}})
@@ -704,4 +748,221 @@ test('only low-yield pages need a second list, oversized previews and expired co
   await ready(form)
   assert.deepEqual(book.recommendations(),[])
   assert.equal(sent.get('40').photo,'')
+})
+
+function mixedSources(rows, today) {
+  const make=(n,id,kind)=>Array.from({length:n},(_,i)=>({id:id+i,time:today-i*86400,
+    type:'photo',filename:'private-label.jpg',additional:{thumbnail:{unit_id:id+i,cache_key:kind}}}))
+  rows.splice(0,rows.length,...make(47,1,'personal'))
+  const team=make(14,1,'team')
+  const albums=[{id:10,item_count:10,passphrase:'access-one',name:'private-title'},
+    {id:20,item_count:3,passphrase:'expired',sharing_info:{is_expired:true}},
+    {id:30,item_count:10,passphrase:'access-three'},{id:40,item_count:10,passphrase:'access-four'}]
+  const ok=list=>({success:true,data:{list}})
+  nas.shared=async a=>{
+    if(a.get('api').includes('FotoTeam'))return ok(team)
+    if(a.get('method')==='list_shared_with_me_album')return ok(albums)
+    const invite=JSON.parse(a.get('passphrase'))
+    assert.ok(['access-one','access-three','access-four'].includes(invite))
+    assert.equal(a.get('album_id'),null)
+    return ok(make(10,1,'received-'+invite.split('-')[1]))
+  }
+  return {albums,team}
+}
+
+test('one capped fill covers nine local 3+1+1 groups, shared posts stay scoped, new albums get a turn', async t=>{
+  const {book,form,add,rows,read,stale,today,root}=remote(t)
+  mixedSources(rows,today)
+  const requests=[]
+  let active=0,peak=0
+  const bytes=nas.bytes
+  nas.bytes=async q=>{
+    requests.push(q)
+    active++
+    peak=Math.max(peak,active)
+    await new Promise(r=>setImmediate(r))
+    active--
+    return bytes(q)
+  }
+  add()
+  await ready(form)
+  const snapshot=read()
+  assert.equal(snapshot.items.length,45)
+  assert.equal(requests.length,45)
+  assert.equal(peak,3)
+  assert.equal(requests.filter(r=>r.get('api').includes('FotoTeam')).length,9)
+  const shared=requests.filter(r=>r.has('passphrase'))
+  assert.equal(shared.length,9)
+  assert.ok(shared.every(r=>r.get('size')==='sm' && !r.has('album_id') &&
+    ['"access-one"','"access-three"'].includes(r.get('passphrase'))))
+  const cases=[]
+  for(let d=0;d<3;d++)for(const h of [8,12,18]){
+    const group=momentQueue(snapshot.items,new Date(2026,10,1+d,h,30)).slice(0,5)
+    assert.equal(group.filter(p=>p.key.startsWith('p')).length,3)
+    assert.equal(group.filter(p=>p.key.startsWith('s')).length,1)
+    assert.equal(group.filter(p=>p.sharedAlbum).length,1)
+    cases.push(...group.map(p=>p.key))
+    form.onUpdateForm('40')
+    await ready(form)
+  }
+  assert.equal(new Set(cases).size,45)
+  assert.equal(nas.lists.length,1)
+  assert.equal(nas.extra.length,4)
+  assert.equal(requests.length,45)
+  assert.doesNotMatch(JSON.stringify([snapshot,sent.get('40')]),/passphrase|access-|private-|filename|owner_user_id|sharing_info/)
+  assert.equal(fs.readdirSync(path.join(root,'desk')).filter(f=>f.startsWith('auto_')).length,45)
+  stale()
+  assert.ok(book.recommendations().every(p=>!p.team&&!p.sharedAlbum))
+  form.onUpdateForm('40')
+  await ready(form)
+  assert.equal(nas.extra.length,7)
+  assert.equal(nas.extra.at(-1).get('passphrase'),'"access-four"')
+  assert.ok(read().items.some(p=>p.sharedAlbum===40))
+  assert.ok(!read().items.some(p=>p.sharedAlbum===10 || p.sharedAlbum===30))
+  assert.ok(requests.length<90)
+  assert.deepEqual(new Set(fs.readdirSync(path.join(root,'desk')).filter(f=>f.startsWith('auto_'))),
+    new Set(read().items.map(p=>p.file)))
+})
+
+test('withdrawn shares and missing Shared Space never block personal refresh or turn into unscoped item requests',async t=>{
+  const {book,form,add,rows,today,stale,read}=remote(t)
+  mixedSources(rows,today)
+  add()
+  await ready(form)
+  const shared=read().items.filter(p=>p.sharedAlbum||p.team)
+  assert.equal(shared.length,18)
+  nas.shared=async a=>a.get('method')==='list_shared_with_me_album'?
+    {success:true,data:{list:[{id:10,passphrase:'gone',item_count:1}]}}:{success:false,error:{code:609}}
+  stale()
+  form.onUpdateForm('40')
+  await ready(form)
+  assert.equal(nas.extra.at(-1).get('passphrase'),'"gone"')
+  assert.equal(read().items.length,45)
+  assert.ok(read().items.every(p=>!p.sharedAlbum&&!p.team))
+  assert.ok(shared.every(p=>!fs.existsSync(book.pathFor(p))))
+})
+
+test('shared and personal manual hearts with the same ID stay independent across restarts and cold opens',async t=>{
+  const {book,root,form,today}=setup(t)
+  const personal=frame(8,today)
+  const shared=frame(8,today,{sharedAlbum:9,albumOffset:72,itemOffset:144})
+  await book.toggle(personal,media)
+  await book.toggle(shared,media)
+  const restored=new Picks(root)
+  const [share,own]=restored.items()
+  assert.equal(share.key,'a9_p8')
+  assert.equal(own.key,'p8')
+  const data=form.onAddForm({parameters:{id:'50',name:'HistoryCard'}})
+  assert.deepEqual(JSON.parse(data.slides).map(p=>p.pick),[share.key,own.key])
+  const index=fs.readFileSync(new URL('../entry/src/main/ets/pages/Index.ets',import.meta.url),'utf8')
+  const start=index.indexOf('  private async findSelection(')
+  assert.notEqual(start,-1)
+  const js=stripTypeScriptTypes('export default (AccessDeniedError)=>new class {\n'+index.slice(start,index.indexOf('\n  }',start)+4)+'\n}')
+  const {default:create}=await import('data:text/javascript;base64,'+Buffer.from(js).toString('base64'))
+  const controller=create(AccessDeniedError)
+  const calls=[]
+  const reader={
+    page:async (...args)=>{calls.push(args);return {frames:[personal]}},
+    albums:async (...args)=>{calls.push(args);return {albums:[{id:9,received:true}]}},
+    albumItems:async (...args)=>{calls.push(args);return {frames:[personal,shared]}}
+  }
+  assert.equal(await controller.findSelection(reader,share),shared)
+  assert.deepEqual(calls,[[true,72],[9,144,true]])
+  reader.albums=async()=>({albums:[{id:9,received:true,expired:true}]})
+  await assert.rejects(controller.findSelection(reader,share),AccessDeniedError)
+  assert.equal(calls.length,2)
+  assert.equal(await controller.findSelection(reader,own),personal)
+  assert.deepEqual(calls.at(-1),[false,false,0,8])
+  await restored.toggle(shared,media)
+  assert.deepEqual(restored.items(),[own])
+})
+
+test('old small decks refill once and a slow first response backs off instead of retrying on each wake',async t=>{
+  const {form,add,read,manifest,book}=remote(t)
+  const bytes=nas.bytes
+  let limit=5
+  nas.bytes=async q=>{
+    if(--limit<0)throw Error('slow network')
+    return bytes(q)
+  }
+  add()
+  await ready(form)
+  assert.equal(read().items.length,5)
+  assert.equal(read().partial,true)
+  form.onUpdateForm('40')
+  await ready(form)
+  assert.equal(nas.lists.length,1)
+  nas.bytes=bytes
+  const small=read()
+  small.attempted-=7*3600000
+  fs.writeFileSync(manifest,JSON.stringify(small))
+  form.onUpdateForm('40')
+  await ready(form)
+  assert.equal(read().items.length,18)
+  assert.equal(read().partial,false)
+  const legacy={owner:small.owner,items:small.items,updated:Date.now(),attempted:0}
+  fs.writeFileSync(manifest,JSON.stringify(legacy))
+  assert.equal(book.recommendations().length,5)
+  form.onUpdateForm('40')
+  await ready(form)
+  assert.equal(nas.lists.length,3)
+  assert.equal(read().items.length,18)
+  form.onUpdateForm('40')
+  await ready(form)
+  assert.equal(nas.lists.length,3)
+})
+
+test('an offline refill retires expired shared copies but preserves personal previews',async t=>{
+  const {book,form,add,rows,today,stale,read}=remote(t)
+  mixedSources(rows,today)
+  add()
+  await ready(form)
+  const original=read().items
+  const denied=original.find(p=>p.sharedAlbum)
+  book.unavailable(denied,true)
+  assert.ok(!book.recommendations().some(p=>p.sharedAlbum===denied.sharedAlbum))
+  assert.ok(book.recommendations().some(p=>p.sharedAlbum && p.sharedAlbum!==denied.sharedAlbum))
+  stale()
+  nas.post=async()=>{throw Error('offline')}
+  form.onUpdateForm('40')
+  await ready(form)
+  assert.ok(JSON.parse(sent.get('40').slides).every(s=>s.pick.startsWith('p')))
+  for(const p of original)assert.equal(fs.existsSync(book.pathFor(p)),!p.team&&!p.sharedAlbum)
+})
+
+test('a shared-only library can supply the card while a denied personal space is left alone',async t=>{
+  const {form,add,rows,today,read}=remote(t)
+  mixedSources(rows,today)
+  nas.post=async()=>({success:false,error:{code:105}})
+  add()
+  await ready(form)
+  assert.equal(read().items.length,34)
+  assert.ok(read().items.every(p=>p.team||p.sharedAlbum))
+  assert.ok(read().items.some(p=>p.sharedAlbum))
+  assert.ok(read().items.some(p=>p.team))
+})
+
+test('a large library samples historical months using counts and rotates through shared space one page at a time',async t=>{
+  const {form,add,rows,today,stale,read}=remote(t)
+  const {team}=mixedSources(rows,today)
+  const list=(offset,prefix)=>Array.from({length:72},(_,i)=>({id:offset+i+1,time:today-(offset+i)*86400,
+    type:'photo',additional:{thumbnail:{unit_id:1+offset+i,cache_key:prefix}}}))
+  const calls=[]
+  nas.post=async q=>{
+    if(q.get('api').includes('Timeline'))return {success:true,data:{section:[{
+      list:[2026,2025,2024,2023].map(year=>({year,month:12,item_count:144}))}]}}
+    const offset=Number(q.get('offset'))
+    calls.push(offset)
+    return {success:true,data:{list:list(offset,'personal')}}
+  }
+  team.splice(0,team.length,...list(0,'team'))
+  add()
+  await ready(form)
+  assert.equal(calls.length,3)
+  assert.ok(calls.slice(1).every(n=>n>=72))
+  assert.ok(read().items.some(p=>p.key.startsWith('p')&&p.id>72))
+  stale()
+  form.onUpdateForm('40')
+  await ready(form)
+  assert.deepEqual(nas.extra.filter(q=>q.get('api').includes('FotoTeam')).map(q=>q.get('offset')),['0','72'])
 })

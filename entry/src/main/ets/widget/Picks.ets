@@ -2,14 +2,14 @@ import { fileIo as fs } from '@kit.CoreFileKit'
 import { formBindingData, formInfo, formProvider } from '@kit.FormKit'
 import { Recommendations } from './Recommendations'
 import type { CardFeed } from './Recommendations'
-import { day, Frame } from '../core/Library'
+import { day, Frame, validSelection } from '../core/Library'
 import type { Selection } from '../core/Library'
-import { calendarDay, momentQueue } from '../core/Memories'
+import { batchSize, calendarDay, momentQueue, momentSlot } from '../core/Memories'
 import { saveFile, discard, saveFileAsync, discardAsync, Library } from '../core/Media'
 
 // Five local previews stay below Form Kit's 10 MB shared-memory limit.
 // Each image gets its own route and caption, including while the app is closed.
-const maxSlides = 5
+const maxSlides = batchSize
 const previewLimit = 1500000
 
 class Slide {
@@ -64,10 +64,8 @@ class CardState {
 }
 
 function validItem(item: Selection): boolean {
-  if (!item || !Number.isSafeInteger(item.id) || item.id <= 0) return false
-  const key = (item.sample ? 'd' : item.team ? 's' : 'p') + item.id
-  return item.key === key && typeof item.file === 'string' && item.file.startsWith(key + '_') &&
-    /^[dsp]\d+_\d+\.jpg$/.test(item.file) && Number.isFinite(item.stamp)
+  return validSelection(item) && item.file.startsWith(item.key + '_') &&
+    /^(?:a\d+_)?[dsp]\d+_\d+\.jpg$/.test(item.file)
 }
 
 export class Picks {
@@ -107,6 +105,18 @@ export class Picks {
   recommendations(): Selection[] {
     if (this.isolated || !this.store.owner || this.store.owner === 'demo') return []
     return this.pool().items()
+  }
+
+  unavailable(p: Selection, denied: boolean): void {
+    if (!this.current(this.store.owner) || (!p.sharedAlbum && !p.team)) return
+    // Only delete automatic copies that belong to the current connection.
+    // A revoked album invalidates all of its slides, including other IDs.
+    for (const item of this.recommendations()) {
+      if (item.key === p.key || (denied && p.sharedAlbum && item.sharedAlbum === p.sharedAlbum)) {
+        discard(this.pathFor(item))
+      }
+    }
+    for (const id of this.momentIds()) this.update(id, false)
   }
 
   private current(owner: string): boolean {
@@ -206,7 +216,7 @@ export class Picks {
   private async saveSelection(f: Frame, library: Library, target: string): Promise<void> {
     // Reuse the visible tile or a matched card preview. Make an independent
     // copy so evicting or rotating the automatic pool cannot remove a heart.
-    const auto = this.recommendations().find((p: Selection) => p.key === f.key() && p.stamp === f.stamp)
+    const auto = this.recommendations().find((p: Selection) => p.key === f.selectionKey() && p.stamp === f.stamp)
     let source = auto ? this.pathFor(auto) : ''
     if (!source && !f.sample) {
       try {
@@ -232,7 +242,7 @@ export class Picks {
   }
 
   async toggle(f: Frame, library: Library): Promise<void> {
-    const hit = this.store.items.find((p: Selection) => p.key === f.key())
+    const hit = this.store.items.find((p: Selection) => p.key === f.selectionKey())
     if (hit) {
       this.remove(hit.key)
       return
@@ -240,8 +250,9 @@ export class Picks {
     if (f.video()) throw new Error('精选仅支持照片')
     if (this.store.items.length >= 24) throw new Error('可选 24 张，请先移除一张')
     const before = this.store
-    const name = f.key() + '_' + Date.now() + '.jpg'
-    const pick: Selection = { key: f.key(), id: f.id, team: f.team, stamp: f.stamp, file: name, sample: f.sample }
+    const name = f.selectionKey() + '_' + Date.now() + '.jpg'
+    const pick: Selection = { key: f.selectionKey(), id: f.id, team: f.team, stamp: f.stamp, file: name, sample: f.sample,
+      sharedAlbum: f.sharedAlbum, albumOffset: f.albumOffset, itemOffset: f.itemOffset }
     if (!validItem(pick)) throw new Error('暂时无法添加此照片')
     const next = new Stored()
     next.owner = before.owner
@@ -333,7 +344,7 @@ export class Picks {
       // A cached card from the previous version may still send 'next'.
       const handoff = action === 'batch' || action === 'previous'
       if (index < 0 || (!handoff && action !== 'next') || (handoff && (!state.manual || items.length <= maxSlides))) return
-      state.day = calendarDay(now)
+      state.day = state.manual ? calendarDay(now) : momentSlot(now)
       state.offset = (index + (handoff ? 0 : 1)) % items.length
       state.reverse = action === 'previous'
       this.writeAtomic(file, JSON.stringify(state))
@@ -346,7 +357,7 @@ export class Picks {
     const curated = manual ?? state.manual
     const now = new Date()
     const queue = this.available(now, curated, this.registered(id))
-    const resume = state.day === calendarDay(now) && state.offset < queue.length
+    const resume = state.day === (curated ? calendarDay(now) : momentSlot(now)) && state.offset < queue.length
     const index = resume ? state.offset : 0
     // Keep one neighbor on the other side for a change of direction.
     // The five-slide limit still applies to every form update.

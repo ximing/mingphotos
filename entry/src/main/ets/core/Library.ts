@@ -50,6 +50,7 @@ interface AlbumRow {
 // Only Photos holds the invitation. UI models, widget data and cache keys
 // carry at most the album ID, never the access string.
 class Invitation {
+  listOffset: number = 0
   phrase: string = ''
   count: number = -1
   version: string = ''
@@ -102,6 +103,8 @@ export class AlbumPage {
 }
 
 export class Frame {
+  albumOffset: number = 0
+  itemOffset: number = 0
   sharedAlbum: number = 0
   id: number = 0
   name: string = ''
@@ -120,6 +123,10 @@ export class Frame {
   sample: number = 0
   key(): string {
     return (this.sample ? 'd' : this.team ? 's' : 'p') + (this.portrait ? 'f' : '') + this.id
+  }
+  // A received item may have the same numeric ID as a personal photo.
+  selectionKey(): string {
+    return (this.sharedAlbum ? 'a' + this.sharedAlbum + '_' : '') + this.key()
   }
   video(): boolean { return this.kind === 'video' }
 }
@@ -258,12 +265,26 @@ export function movieOffset(bytes: Uint8Array): number {
 }
 
 export interface Selection {
+  sharedAlbum?: number
+  albumOffset?: number
+  itemOffset?: number
   key: string
   stamp: number
   file: string
   id: number
   team: boolean
   sample: number
+}
+
+export function validSelection(item: Selection): boolean {
+  if (!item || !Number.isSafeInteger(item.id) || item.id < 1 || typeof item.team !== 'boolean' ||
+    !Number.isFinite(item.stamp) || typeof item.file !== 'string') return false
+  const base = (item.sample ? 'd' : item.team ? 's' : 'p') + item.id
+  if (!item.sharedAlbum) return item.key === base
+  return !item.sample && Number.isSafeInteger(item.sharedAlbum) && item.sharedAlbum > 0 &&
+    Number.isSafeInteger(item.albumOffset) && (item.albumOffset ?? -1) >= 0 &&
+    Number.isSafeInteger(item.itemOffset) && (item.itemOffset ?? -1) >= 0 &&
+    item.key === 'a' + item.sharedAlbum + '_' + base
 }
 
 export function daily(picks: Selection[], today: Date): Selection | undefined {
@@ -329,6 +350,10 @@ export function explain(code: number, login: boolean): string {
   if (code === 106 || code === 107 || code === 119) return '会话已失效，请重新登录'
   if (code === 102 || code === 103 || code === 104) return '请确认群晖已安装兼容的 Synology Photos'
   return '群晖未完成请求（' + code + '）'
+}
+
+export class AccessDeniedError extends Error {
+  constructor(message: string) { super(message) }
 }
 
 export class SessionExpiredError extends Error {
@@ -426,7 +451,7 @@ export class Photos {
     if (!reply.success) {
       const code = reply.error?.code ?? 0
       if ([106, 107, 119].includes(code)) throw new SessionExpiredError(explain(code, false))
-      if ([105, 609, 803].includes(code)) throw new Error('没有查看权限，请检查相册是否仍在共享')
+      if ([105, 609, 803].includes(code)) throw new AccessDeniedError('没有查看权限，请检查相册是否仍在共享')
       throw new Error(explain(code, false))
     }
     const rows = reply.data?.list
@@ -468,6 +493,7 @@ export class Photos {
       if (Number.isSafeInteger(count) && count >= 0) album.count = count
       if (shared) {
         const invite = new Invitation()
+        invite.listOffset = offset
         invite.phrase = invitationCode(row)
         invite.count = album.count
         this.invitations.set(album.id, invite)
@@ -546,7 +572,11 @@ export class Photos {
     for (const row of rows) {
       if (!row || !Number.isSafeInteger(row.id) || row.id <= 0) continue
       const item = frameFrom(row, row.owner_user_id === 0)
-      item.sharedAlbum = received ? albumId : 0
+      if (received) {
+        item.sharedAlbum = albumId
+        item.albumOffset = this.invitations.get(albumId)?.listOffset ?? 0
+        item.itemOffset = offset
+      }
       page.frames.push(item)
     }
     if (rows.length && !page.frames.length) throw new Error('无法识别群晖返回的相册内容')
@@ -579,6 +609,7 @@ export class Photos {
     if (!result.success) {
       const code = result.error?.code ?? 0
       if ([106, 107, 119].includes(code)) throw new SessionExpiredError(explain(code, false))
+      if ([105, 803].includes(code)) throw new AccessDeniedError(explain(code, false))
       throw new Error(explain(code, false))
     }
     const rows = result.data?.list
