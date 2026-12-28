@@ -1,5 +1,5 @@
 import { sampleImage } from '../core/Sample'
-import { Frame, clock, day, companion, Selection } from '../core/Library'
+import { Frame, clock, day, companion, Selection, frameIndex } from '../core/Library'
 import { Library } from '../core/Media'
 import { RequestCanceledError } from '../core/Wire'
 import { Hinge, sizeLabel } from '../core/Discovery'
@@ -292,30 +292,79 @@ struct Still {
   }
 }
 
+// Keep drag feedback local to the thumbnails. Only a tap or a settled
+// selection may move the Swiper and start a photo or video request.
+@Component
+struct Filmstrip {
+  feed: Feed<Frame> = new Feed<Frame>()
+  library?: Library
+  @Prop @Watch('follow') selected: number = 0
+  @Prop @Watch('follow') slots: number = 0
+  pick: (index: number) => void = () => {}
+  private scroller: Scroller = new Scroller()
+  private dragging: boolean = false
+  @State private center: number = 0
+
+  aboutToAppear(): void { this.center = this.selected }
+
+  follow(): void {
+    this.dragging = false
+    this.center = this.selected
+    if (this.selected < this.feed.totalCount()) {
+      this.scroller.scrollToIndex(this.selected, false, ScrollAlign.CENTER)
+    }
+  }
+
+  private settle(): void {
+    if (!this.dragging) return
+    this.dragging = false
+    if (this.center !== this.selected) this.pick(this.center)
+  }
+
+  build() {
+    List({ scroller: this.scroller, initialIndex: this.selected, space: 6 }) {
+      LazyForEach(this.feed, (f: Frame, index: number) => {
+        ListItem() {
+          Stack() {
+            Thumb({ library: this.library, item: f, compact: true }).reuseId('viewer_thumb')
+          }.width(46).height(46).borderRadius(9).clip(true)
+            .opacity(this.center === index ? 1 : 0.62)
+            .border({ width: this.center === index ? 2 : 0, color: $r('app.color.brand_accent') })
+        }.width(46).height(46).accessibilityText('查看第 ' + (index + 1) + ' 项')
+          .onClick(() => {
+            this.dragging = false
+            if (index === this.selected) this.follow()
+            else this.pick(index)
+          })
+      }, (f: Frame) => f.selectionKey())
+    }.listDirection(Axis.Horizontal).height(48).width(this.slots * 52 - 6)
+      .scrollBar(BarState.Off).cachedCount(2).scrollSnapAlign(ScrollSnapAlign.CENTER)
+      .onScrollStart(() => { this.dragging = true })
+      .onScrollIndex((_first: number, _last: number, center: number) => {
+        if (this.dragging && center >= 0 && center < this.feed.totalCount()) this.center = center
+      })
+      .onScrollStop(() => this.settle())
+  }
+}
+
 @Component
 export struct Viewer {
   library?: Library
   @Prop @Watch('update') frames: Frame[] = []
   @Prop picks: Selection[] = []
   @Prop canLoad: boolean = false
+  @Prop loading: boolean = false
   @Prop continuous: boolean = false
   @Prop hinge: Hinge = new Hinge()
   @Prop screenWidth: number = 360
   @Prop screenHeight: number = 720
   initial: number = 0
   onClose: () => void = () => {}
+  onViewed: (key: string) => void = () => {}
   onToggle: (item: Frame) => void = () => {}
   onNextPage: () => void = () => {}
   @State private details: boolean = false
   private slots(): number { return viewerSlots(this.screenWidth, this.screenHeight, this.hinge) }
-
-  private nearby(): number[] {
-    const count = this.slots()
-    const from = Math.max(0, Math.min(this.at - Math.floor(count / 2), this.frames.length - count))
-    const indices: number[] = []
-    for (let i = from; i < Math.min(this.frames.length, from + count); i++) indices.push(i)
-    return indices
-  }
 
   private metadata(): string {
     const f = this.current()
@@ -334,7 +383,7 @@ export struct Viewer {
   private waitForNext: boolean = false
 
   aboutToAppear(): void {
-    this.at = Math.min(this.initial, this.frames.length - 1)
+    this.at = Math.max(0, Math.min(this.initial, this.frames.length - 1))
     this.auto = this.continuous
     this.playing = this.current().video()
     this.feed.update(this.frames)
@@ -342,7 +391,13 @@ export struct Viewer {
   }
 
   update(): void {
-    this.feed.sync(this.frames, (f: Frame) => f.key())
+    const key = this.feed.items[this.at]?.selectionKey() ?? ''
+    const next = frameIndex(this.frames, key, this.at)
+    this.feed.sync(this.frames, (f: Frame) => f.selectionKey())
+    if (next >= 0 && next !== this.at) {
+      this.at = next
+      this.swipe.changeIndex(next, false)
+    }
     if (this.waitForNext && this.at + 1 < this.frames.length) {
       this.waitForNext = false
       this.swipe.showNext()
@@ -350,7 +405,7 @@ export struct Viewer {
   }
 
   private preload(): void {
-    if (this.canLoad && this.at + 5 >= this.frames.length) this.onNextPage()
+    if (this.canLoad && !this.loading && this.at + 5 >= this.frames.length) this.onNextPage()
   }
 
   private current(): Frame { return this.frames[this.at] ?? new Frame() }
@@ -359,10 +414,17 @@ export struct Viewer {
   }
   private paired(): Frame | undefined { return companion(this.current(), this.frames) }
   private playable(): Frame { return this.paired() ?? this.current() }
+  private jump(index: number): void {
+    if (index === this.at || !this.frames[index]) return
+    this.choose(index)
+    this.swipe.changeIndex(index, false)
+  }
+
   private choose(index: number): void {
-    if (this.at === index) return
+    if (this.at === index || !this.frames[index]) return
     this.waitForNext = false
     this.at = index
+    this.onViewed(this.current().selectionKey())
     this.full = false
     this.playing = this.current().video()
     this.embedded = false
@@ -455,15 +517,8 @@ export struct Viewer {
             Text(this.metadata()).fontSize(13).fontColor($r('app.color.brand_text')).maxLines(2).textAlign(TextAlign.Center)
           }
           if (this.slots() >= 2 && this.frames.length > 1) {
-            Row({ space: 6 }) {
-              ForEach(this.nearby(), (index: number) => {
-                Stack() {
-                  Thumb({ library: this.library, item: this.frames[index], compact: true })
-                }.width(46).height(46).opacity(index === this.at ? 1 : 0.62).borderRadius(9)
-                  .border({ width: index === this.at ? 2 : 0, color: $r('app.color.brand_accent') }).clip(true)
-                  .onClick(() => this.swipe.changeIndex(index, false))
-              }, (i: number) => this.frames[i].key())
-            }.height(48)
+            Filmstrip({ library: this.library, feed: this.feed, selected: this.at, slots: this.slots(),
+              pick: (index: number) => this.jump(index) })
           }
           if ((this.hinge.left || (this.hinge.top && this.screenHeight - this.hinge.bottom >= 255)) && this.frames.length > 1) {
             Row({ space: 24 }) {
@@ -500,6 +555,15 @@ export struct Viewer {
                 }
                 if (this.current().sample && this.current().kind !== 'live') {
                   this.option('pick', () => this.onToggle(this.current()))
+                }
+              }
+              // A sparse search can scan a batch without finding another hit.
+              // Let the user continue from that cursor, or retry after an error.
+              if (this.canLoad && this.at + 1 === this.frames.length) {
+                if (this.loading) {
+                  LoadingProgress().width(24).height(24).color($r('app.color.icon_accent'))
+                } else {
+                  this.option('加载下一页', () => this.onNextPage())
                 }
               }
             }.height(40)

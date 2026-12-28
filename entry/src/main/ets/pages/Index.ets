@@ -96,6 +96,14 @@ struct Index {
   @State private more: boolean = true
   @State private error: string = ''
   @State private active: number = -1
+  // The gallery and search list stay mounted under Viewer. Only notify the
+  // originating list on dismissal, never for intermediate swipes.
+  private viewedKey: string = ''
+  @State private galleryTarget: string = ''
+  @State private searchTarget: string = ''
+  @State private resultMore: boolean = false
+  @State private resultLoading: boolean = false
+  private nextResults?: () => void
   @State private selected: Selection[] = []
   @State private selectingPicks: boolean = false
   @State private recommendations: Selection[] = []
@@ -517,6 +525,10 @@ struct Index {
     this.search = false
     const wasDemo = this.library?.demo
     this.active = -1
+    this.viewedKey = ''
+    this.galleryTarget = ''
+    this.searchTarget = ''
+    this.nextResults = undefined
     this.connected = false
     this.policyMode = ''
     this.settings = false
@@ -582,8 +594,13 @@ struct Index {
     if (this.tab === 0 && this.photoView.mode === 'month') {
       this.openPhotos(this.photoView.zoom(frame.stamp))
     } else {
-      this.active = index
+      this.openTimeline(index)
     }
+  }
+
+  private openTimeline(index: number): void {
+    this.galleryTarget = ''
+    this.active = index
   }
 
   private openSmart(view: SmartView): void {
@@ -642,6 +659,8 @@ struct Index {
 
   private reset(): void {
     this.search = false
+    this.galleryTarget = ''
+    this.searchTarget = ''
     this.periods = this.tab === 0 ? this.photoView.ranges() : []
     this.folders = []
     this.folderId = this.photoView.folder?.id ?? 0
@@ -671,6 +690,12 @@ struct Index {
   }
 
   private dismiss(): void {
+    if (this.viewedKey && this.active >= 0) {
+      if (this.nextResults) this.searchTarget = this.viewedKey
+      else if (!this.single.length) this.galleryTarget = this.viewedKey
+    }
+    this.viewedKey = ''
+    this.nextResults = undefined
     this.active = -1
     this.single = []
   }
@@ -979,7 +1004,7 @@ struct Index {
                 Column() {
                   MemoryCover({ library: this.library, frame: f })
                 }.width('100%').height(this.coverHeight()).borderRadius(18).clip(true)
-                  .accessibilityText('打开首项 ' + f.name).onClick(() => { this.active = 0 })
+                  .accessibilityText('打开首项 ' + f.name).onClick(() => this.openTimeline(0))
               }, (f: Frame) => f.key() + ':' + f.cache)
             } else {
               BrandBanner({ tall: this.coverHeight() > this.headerWidth(), compact: this.headerWidth() < 360 })
@@ -1051,6 +1076,7 @@ struct Index {
           } else if (this.showingItems()) {
             ForEach([this.generation], (n: number) => {
               Timeline({ library: this.library!, frames: this.frames, clips: this.tab === 1,
+                returnKey: this.galleryTarget,
                 monthly: this.tab === 0 && this.photoView.mode === 'month',
                 folders: this.folders,
                 onFolder: (dir: PhotoFolder) => this.openPhotos(this.photoView.enter(dir)),
@@ -1249,7 +1275,22 @@ struct Index {
                 albums: this.tab === ALBUMS, received: this.received, videos: this.tab === 1,
                 revision: this.searchRevision, expired: () => this.promptReauth('search'),
                 back: () => { this.search = false },
-                open: (frames: Frame[], index: number) => { this.single = frames; this.active = index },
+                returnKey: this.searchTarget,
+                open: (frames: Frame[], index: number, more: boolean, next: () => void) => {
+                  this.searchTarget = ''
+                  this.single = frames
+                  this.resultMore = more
+                  this.resultLoading = false
+                  this.nextResults = next
+                  this.active = index
+                },
+                results: (frames: Frame[], more: boolean) => {
+                  if (this.nextResults) {
+                    this.single = frames
+                    this.resultMore = more
+                    this.resultLoading = false
+                  }
+                },
                 select: (hit: NameHit) => {
                   if (this.tab !== ALBUMS) this.albumTeam = this.team
                   this.tab = ALBUMS
@@ -1271,9 +1312,18 @@ struct Index {
         }
         if (this.active >= 0) {
           Viewer({ library: this.library!, frames: this.single.length ? this.single : this.frames,
-            initial: this.active, picks: this.selected, canLoad: this.showingItems() && this.more && !this.search,
+            initial: this.active, picks: this.selected,
+            canLoad: this.search ? this.resultMore : !this.single.length && this.showingItems() && this.more,
+            loading: this.search ? this.resultLoading : this.loading,
+            onViewed: (key: string) => { this.viewedKey = key },
             hinge: this.hinge, screenHeight: this.heightVp, screenWidth: this.widthVp,
-            continuous: this.tab === 1, onClose: () => this.dismiss(), onNextPage: () => this.load(),
+            continuous: this.tab === 1, onClose: () => this.dismiss(),
+            onNextPage: () => {
+              if (this.nextResults) {
+                this.resultLoading = true
+                this.nextResults()
+              } else if (!this.single.length && !this.search) this.load()
+            },
             onToggle: (f: Frame) => this.toggle(f) })
         }
         if (this.reauth) {

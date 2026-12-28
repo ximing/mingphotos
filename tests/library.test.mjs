@@ -7,7 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { pageHandlers } from './page-fixture.mjs'
-import { Photos, Frame, day, clock, duration, endpoint, localIp, frameFrom, merge, strips, galleryColumns,
+import { Photos, Frame, day, clock, duration, endpoint, localIp, frameFrom, merge, strips, galleryColumns, frameIndex, timelineRow,
   checkedRange, daily, companion, movieOffset, sampleFrames, PAGE_SIZE, isImage } from '../entry/src/main/ets/core/Library.ts'
 
 const raw = new URL('../entry/src/main/resources/rawfile/', import.meta.url)
@@ -138,6 +138,48 @@ test('wall clock stays on the capture date. Grid ordering and grouping retain sp
   assert.equal(rows[2].first,4)
   assert.equal(rows[2].label,'2024年12月24日')
   assert.equal(strips([]).length,0)
+})
+
+test('viewer follows the same photo when another page sorts ahead or the hint is stale', () => {
+  const before = [frameFrom(row(5), false), frameFrom(row(5), true)]
+  const viewed = before[1].selectionKey()
+  const after = merge(before, [frameFrom(row(7), false)])
+  assert.equal(frameIndex(before, viewed, 1), 1)
+  assert.equal(frameIndex(after, viewed, 1), 2)
+  assert.equal(frameIndex(after, viewed, -1), 2)
+  assert.equal(frameIndex(before.slice(0, 1), viewed, 1), -1)
+  assert.equal(frameIndex([], '', 0), -1)
+})
+
+test('returning to a photo accounts for date breaks, folder rows and the current grid width', () => {
+  const frames = Array.from({length: 20}, (_, i) => frameFrom(row(i+1), false))
+  frames[0].stamp += 86400
+  frames[1].addedAt = frames[1].stamp * 1000
+  const target = frames[7].selectionKey()
+  assert.equal(timelineRow(strips(frames, 3), 0, target), 3)
+  assert.equal(timelineRow(strips(frames, 3), 4, target), 7)
+  assert.equal(timelineRow(strips(frames, 8), 4, target), 5)
+  assert.equal(timelineRow(strips(frames, 3, true), 0, target), 3)
+  for (const columns of [1, 2, 3, 5, 8]) {
+    const rows = strips(frames, columns)
+    for (const frame of frames) {
+      const index = timelineRow(rows, 2, frame.selectionKey())
+      assert.ok(rows[index - 2].cells.includes(frame))
+    }
+  }
+})
+
+test('a received photo never jumps to a personal photo with the same id or to a missing row', () => {
+  const personal = frameFrom(row(18), false)
+  const received = frameFrom(row(18), false)
+  received.sharedAlbum = 12
+  const key = received.selectionKey()
+  const rows = strips([personal, received], 1)
+  assert.equal(frameIndex([personal, received], key, 0), 1)
+  assert.equal(timelineRow(rows, 2, key), 3)
+  assert.equal(timelineRow(strips([personal]), 4, key), -1)
+  assert.equal(timelineRow([], 2, key), -1)
+  assert.equal(timelineRow(rows, 0, ''), -1)
 })
 
 test('tablet grid tracks window width without changing order or mixing dates',()=>{

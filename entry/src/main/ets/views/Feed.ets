@@ -1,6 +1,6 @@
 import { EmptyPhotos } from './BrandArt'
 import { sampleImage, samplePortrait } from '../core/Sample'
-import { Frame, duration, Strip, strips, galleryColumns } from '../core/Library'
+import { Frame, duration, Strip, strips, galleryColumns, timelineRow } from '../core/Library'
 import { PhotoFolder } from '../core/Gallery'
 import { Library } from '../core/Media'
 import { RequestCanceledError } from '../core/Wire'
@@ -63,6 +63,7 @@ export struct Thumb {
   library?: Library
   @State item: Frame = new Frame()
   @Prop ratio: number = 1
+  @Prop highlight: boolean = false
   compact: boolean = false
   tile: boolean = false
   @State private url: string = ''
@@ -201,6 +202,10 @@ export struct Thumb {
             .fontSize(11).fontWeight(FontWeight.Medium).fontColor(Color.White)
         }.height(23).padding({ left: 7, right: 8 }).borderRadius(12).margin(7).backgroundColor($r('app.color.photo_button'))
       }
+      if (this.highlight) {
+        Column().width('100%').height('100%').borderRadius(8)
+          .border({ width: 3, color: $r('app.color.icon_accent') })
+      }
     }.width('100%').height(this.tile ? '100%' : undefined).aspectRatio(this.tile ? undefined : this.ratio)
       .backgroundColor($r('app.color.bg_thumb')).borderRadius(this.tile ? 0 : 8).clip(true)
       .accessibilityText(this.item.name)
@@ -262,6 +267,22 @@ export struct Timeline {
   @State private ratio: number = 1
   private columns: number = 3
   private source: Feed<Strip> = new Feed<Strip>()
+  private scroller: Scroller = new Scroller()
+  @Prop @Watch('reveal') returnKey: string = ''
+  @State private highlightKey: string = ''
+  private highlightTimer: number = -1
+
+  aboutToDisappear(): void { clearTimeout(this.highlightTimer) }
+
+  reveal(): void {
+    clearTimeout(this.highlightTimer)
+    this.highlightKey = ''
+    const row = timelineRow(this.source.items, this.directory.totalCount(), this.returnKey)
+    if (row < 0) return
+    this.scroller.scrollToIndex(row, false, ScrollAlign.CENTER)
+    this.highlightKey = this.returnKey
+    this.highlightTimer = setTimeout(() => { this.highlightKey = '' }, 1200)
+  }
 
   aboutToAppear(): void {
     if (this.clips) {
@@ -309,7 +330,7 @@ export struct Timeline {
   }
 
   build() {
-    List() {
+    List({ scroller: this.scroller }) {
       LazyForEach(this.directory, (line: FolderLine) => {
         ListItem() {
           Row({ space: 12 }) {
@@ -330,7 +351,8 @@ export struct Timeline {
             Row({ space: this.clips ? 10 : 4 }) {
               ForEach(strip.cells, (frame: Frame, index: number) => {
                 Column() {
-                  Thumb({ item: frame, library: this.library, ratio: this.ratio })
+                  Thumb({ item: frame, library: this.library, ratio: this.ratio,
+                    highlight: !!this.highlightKey && this.highlightKey === frame.selectionKey() })
                     .reuseId(frame.video() || frame.kind === 'live' ? 'thumb_badge' : 'thumb_plain')
                   if (this.clips) {
                     Text(frame.name).fontSize(14).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary'))

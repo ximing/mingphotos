@@ -224,6 +224,22 @@ export function strips(frames: Frame[], columns: number = 3, recent: boolean = f
   return rows
 }
 
+// A page can re-sort equal timestamps or insert earlier photos. Retain the
+// actual item, including the received album namespace, rather than its offset.
+export function frameIndex(frames: Frame[], key: string, hint: number): number {
+  if (!key) return -1
+  if (frames[hint]?.selectionKey() === key) return hint
+  return frames.findIndex((f: Frame) => f.selectionKey() === key)
+}
+
+// Dates start new rows even when the previous row was only partially filled.
+// The folder mosaic and the media strips share one List.
+export function timelineRow(rows: Strip[], folderRows: number, key: string): number {
+  if (!key) return -1
+  const row = rows.findIndex((s: Strip) => s.cells.some((f: Frame) => f.selectionKey() === key))
+  return row < 0 ? -1 : folderRows + row
+}
+
 // Never merge or hide a file based on its name. A user must tap to preview
 // a unique candidate in the same space, directory, and capture interval.
 export function companion(photo: Frame, frames: Frame[]): Frame | undefined {

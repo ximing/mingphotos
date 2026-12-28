@@ -20,7 +20,9 @@ export struct PhotoSearch {
   @Prop @Watch('retry') revision: number = 0
   back: () => void = () => {}
   expired: () => void = () => {}
-  open: (frames: Frame[], index: number) => void = () => {}
+  @Prop returnKey: string = ''
+  open: (frames: Frame[], index: number, more: boolean, next: () => void) => void = () => {}
+  results: (frames: Frame[], more: boolean) => void = () => {}
   select: (hit: NameHit) => void = () => {}
   @State private scope: SearchScope = 'media'
   @State private kind: string = ''
@@ -137,7 +139,10 @@ export struct PhotoSearch {
       this.error = (e as Error).message || '暂时无法完成搜索'
       if (isSessionExpired(e)) this.expired()
     } finally {
-      if (id === this.generation) this.loading = false
+      if (id === this.generation) {
+        this.loading = false
+        if (this.scope === 'media') this.results(this.frames, this.more)
+      }
     }
   }
 
@@ -327,9 +332,10 @@ export struct PhotoSearch {
           .fontSize(13).fontColor($r('app.color.text_muted')).width('100%').padding({ left: 20, top: 8, bottom: 10 })
         if (this.scope === 'media') {
           Column() {
-            Timeline({ library: this.library, frames: this.frames, search: true, more: this.more,
+            Timeline({ library: this.library, frames: this.frames, returnKey: this.returnKey, search: true, more: this.more,
               loading: this.loading, error: this.error, empty: '没有匹配项，试试其他关键词或日期',
-              onMore: () => this.load(), onOpen: (index: number) => this.open(this.frames, index) })
+              onMore: () => this.load(),
+              onOpen: (index: number) => this.open(this.frames, index, this.more, () => this.load()) })
           }.width('100%').layoutWeight(1)
         } else {
           this.names()
