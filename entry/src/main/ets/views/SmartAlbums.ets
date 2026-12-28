@@ -1,3 +1,4 @@
+import { EmptyPhotos } from './BrandArt'
 import { Frame, isSessionExpired } from '../core/Library'
 import { Library } from '../core/Media'
 import { SmartGroup, SmartView, smartTitle } from '../core/Smart'
@@ -218,7 +219,7 @@ export struct SmartGroups {
         Button(this.error ? '重新载入' : '加载更多').fontSize(14).backgroundColor($r('app.color.bg_chip'))
           .fontColor($r('app.color.brand_text')).onClick(() => this.load())
       } else if (!this.count) {
-        SymbolGlyph(symbolFor(this.view.kind)).fontSize('40vp').fontColor([$r('app.color.text_muted')])
+        EmptyPhotos()
         Text('暂无' + smartTitle(this.view.kind)).fontSize(16).fontColor($r('app.color.text_secondary'))
         Text(this.hint()).fontSize(14).lineHeight(22).textAlign(TextAlign.Center)
           .constraintSize({ maxWidth: 310 }).fontColor($r('app.color.text_muted'))

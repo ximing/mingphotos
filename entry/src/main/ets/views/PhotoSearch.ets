@@ -1,3 +1,4 @@
+import { EmptyPhotos } from './BrandArt'
 import { Frame, PhotoAlbum, isSessionExpired, merge, two } from '../core/Library'
 import { Library } from '../core/Media'
 import { SmartView, smartTitle } from '../core/Smart'
@@ -304,6 +305,7 @@ export struct PhotoSearch {
             Button(this.error ? '重试' : '查找下一页').fontSize(14).onClick(() => this.load())
               .backgroundColor($r('app.color.bg_chip')).fontColor($r('app.color.brand_text'))
           } else if (!this.hits.length) {
+            EmptyPhotos()
             Text('没有匹配项，试试其他名称').fontSize(15).fontColor($r('app.color.text_muted'))
           }
         }.width('100%').padding(24)

@@ -119,7 +119,7 @@ node scripts/check-hap.mjs
 node scripts/preview.mjs
 ```
 
-原生构建输出在 `entry/build/default/outputs/default/`。离线预览脚本会把媒体及控件打进单一 HTML。原始插画与短片已经随源码提供，只有重制演示素材时才需要 `scripts/scenes.mjs`、rsvg-convert 和 FFmpeg。
+原生构建输出在 `entry/build/default/outputs/default/`。离线预览脚本会把媒体及控件打进单一 HTML。离线演示共六项。前三张插画和两段短片可用 `scripts/scenes.mjs`、rsvg-convert 和 FFmpeg 重制。后三张静态样片、拿相机的橘猫和爪印相片均为 AI 生成的本地资源，重制短片时会保留。
 
 构建和验包会运行原件保护源码检查，阻止当前写法下未审核的请求、覆盖参数和图库写入。仍需要真机与独立备份验证。
 

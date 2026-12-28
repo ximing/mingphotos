@@ -1,3 +1,4 @@
+import { EmptyPhotos } from './BrandArt'
 import { sampleImage, samplePortrait } from '../core/Sample'
 import { Frame, duration, Strip, strips, galleryColumns } from '../core/Library'
 import { PhotoFolder } from '../core/Gallery'
@@ -198,7 +199,7 @@ export struct Thumb {
             .fontSize('13vp').fontColor([Color.White])
           Text(this.item.video() ? this.item.seconds ? duration(this.item.seconds) : '视频' : '动态')
             .fontSize(11).fontWeight(FontWeight.Medium).fontColor(Color.White)
-        }.height(23).padding({ left: 7, right: 8 }).borderRadius(12).margin(7).backgroundColor('#73051216')
+        }.height(23).padding({ left: 7, right: 8 }).borderRadius(12).margin(7).backgroundColor($r('app.color.photo_button'))
       }
     }.width('100%').height(this.tile ? '100%' : undefined).aspectRatio(this.tile ? undefined : this.ratio)
       .backgroundColor($r('app.color.bg_thumb')).borderRadius(this.tile ? 0 : 8).clip(true)
@@ -290,11 +291,11 @@ export struct Timeline {
         if (folder.covers.length) {
           Mosaic({ library: this.library, covers: folder.covers })
         } else {
-          SymbolGlyph($r('sys.symbol.folder_fill')).fontSize('48vp').fontColor([$r('app.color.brand_text')])
+          SymbolGlyph($r('sys.symbol.folder_fill')).fontSize('48vp').fontColor([$r('app.color.brand_warm')])
         }
       }.width('100%').aspectRatio(1).backgroundColor($r('app.color.bg_chip')).borderRadius(16).clip(true)
       Row({ space: 6 }) {
-        SymbolGlyph($r('sys.symbol.folder_fill')).fontSize('15vp').fontColor([$r('app.color.brand_text')])
+        SymbolGlyph($r('sys.symbol.folder_fill')).fontSize('15vp').fontColor([$r('app.color.brand_warm')])
         Text(folder.name).fontSize(15).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary'))
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
       }.width('100%').padding({ left: 2, right: 2 })
@@ -358,12 +359,12 @@ export struct Timeline {
               .fontColor($r('app.color.brand_text')).backgroundColor($r('app.color.bg_chip'))
               .onClick(() => this.onMore())
           } else if (!this.frames.length && !this.folders.length) {
-            SymbolGlyph($r('sys.symbol.picture')).fontSize('42vp').fontColor([$r('app.color.text_muted')])
+            EmptyPhotos()
             Text(this.empty).fontSize(15).fontColor($r('app.color.text_muted'))
           } else if (!this.search) {
             Text(this.folders.length ? this.folders.length + ' 个文件夹 · ' + this.frames.length + ' 项媒体' : '共 ' + this.frames.length + ' 项').fontSize(12).fontColor($r('app.color.text_muted'))
           }
-        }.width('100%').padding({ top: this.frames.length || this.folders.length ? 21 : 90, bottom: 24 })
+        }.width('100%').padding({ top: this.frames.length || this.folders.length ? 21 : 56, bottom: 24 })
       }
     }.padding({ left: 13, right: 13 }).width('100%').height('100%').cachedCount(2)
       .scrollBar(BarState.Off)

@@ -17,6 +17,7 @@ import { addressFor, readAddress, selectAddress } from '../core/Identity'
 import type { Address } from '../core/Identity'
 import { readLogin, writeLogin, forgetLogin } from '../core/VaultStore'
 import type { SavedLogin } from '../core/Vault'
+import { BrandBanner } from '../views/BrandArt'
 import { Connect, ConfirmConnection, ReauthSheet } from '../views/Connect'
 import { Desk, MemoryCover } from '../views/Desk'
 import { Albums } from '../views/Albums'
@@ -924,8 +925,8 @@ struct Index {
                   .accessibilityText('打开首项 ' + f.name).onClick(() => { this.active = 0 })
               }, (f: Frame) => f.key() + ':' + f.cache)
             } else {
-              Image(this.hinge.left ? $rawfile('scene3.jpg') : $rawfile('scene1.jpg'))
-                .objectFit(ImageFit.Cover).width('100%').height(this.coverHeight()).borderRadius(18)
+              BrandBanner({ tall: this.coverHeight() > this.headerWidth(), compact: this.headerWidth() < 360 })
+                .width('100%').height(this.coverHeight()).borderRadius(18).clip(true)
             }
           }
         }.width('100%')
@@ -1018,7 +1019,8 @@ struct Index {
     Column({ space: 16 }) {
       Text('暂时无法打开相册').fontSize(21).fontWeight(FontWeight.Bold).fontColor($r('app.color.text_primary'))
       Text(this.restoreIssue).fontSize(15).fontColor($r('app.color.text_secondary')).textAlign(TextAlign.Center)
-      Button('重试').backgroundColor($r('app.color.brand_accent')).onClick(() => this.restore())
+      Button('重试').backgroundColor($r('app.color.brand_accent')).fontColor($r('app.color.brand_on_accent'))
+        .onClick(() => this.restore())
       Button('更改连接').backgroundColor($r('app.color.bg_chip')).fontColor($r('app.color.brand_text'))
         .onClick(() => { this.restoreIssue = ''; this.loginError = ''; this.restoring = false })
     }.padding(24).width('100%').constraintSize({ maxWidth: 450 }).justifyContent(FlexAlign.Center)
@@ -1027,18 +1029,16 @@ struct Index {
   @Builder
   accountPane() {
     Column({ space: 15 }) {
-      if (!this.folded() && this.widthVp >= 700 && this.heightVp >= 540) {
-        Image($rawfile('scene1.jpg')).width('100%').aspectRatio(2.15).objectFit(ImageFit.Cover).borderRadius(20)
-      }
-      Row({ space: 15 }) {
-        Image($r('app.media.logo')).width(52).height(52).borderRadius(14)
+      Row({ space: 6 }) {
+        Image($r('app.media.cat_camera')).width(86).height(72).objectFit(ImageFit.Contain).accessibilityLevel('no')
         Column({ space: 5 }) {
           Text(this.library?.demo ? '离线演示' : this.account).fontSize(18).fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.text_primary')).maxLines(2).textOverflow({ overflow: TextOverflow.Ellipsis })
-          Text(this.library?.demo ? '未连接群晖' : this.host).fontSize(13).fontColor($r('app.color.text_muted'))
+          Text(this.library?.demo ? '未连接群晖' : this.host).fontSize(13).fontColor($r('app.color.text_secondary'))
             .maxLines(3).textOverflow({ overflow: TextOverflow.Ellipsis })
         }.alignItems(HorizontalAlign.Start).layoutWeight(1)
-      }.padding(17).width('100%').borderRadius(20).backgroundColor($r('app.color.bg_surface'))
+      }.padding({ left: 8, right: 15, top: 11, bottom: 11 }).width('100%').borderRadius(20)
+        .linearGradient({ angle: 105, colors: [[$r('app.color.banner_end'), 0], [$r('app.color.banner_start'), 0.66]] })
       if (!this.library?.demo) {
         Row({ space: 9 }) {
           ForEach(['个人空间', '共享空间'], (name: string, i: number) => {

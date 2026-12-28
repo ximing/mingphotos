@@ -2,67 +2,67 @@
   "color": [
     {
       "name": "window",
-      "value": "#101716"
+      "value": "#111419"
     },
     {
       "name": "bg_page",
-      "value": "#101716"
+      "value": "#111419"
     },
     {
       "name": "bg_secondary",
-      "value": "#121A19"
+      "value": "#15191F"
     },
     {
       "name": "bg_surface",
-      "value": "#1A2422"
+      "value": "#1D222A"
     },
     {
       "name": "bg_surface_muted",
-      "value": "#212E2B"
+      "value": "#232A33"
     },
     {
       "name": "bg_surface_soft",
-      "value": "#1E2B28"
+      "value": "#212934"
     },
     {
       "name": "bg_rail",
-      "value": "#151E1D"
+      "value": "#181E26"
     },
     {
       "name": "bg_input",
-      "value": "#222F2C"
+      "value": "#252D37"
     },
     {
       "name": "bg_chip",
-      "value": "#243431"
+      "value": "#203246"
     },
     {
       "name": "bg_chip_active",
-      "value": "#1E463F"
+      "value": "#163D65"
     },
     {
       "name": "bg_thumb",
-      "value": "#1F2B28"
+      "value": "#242A32"
     },
     {
       "name": "text_primary",
-      "value": "#E7F0ED"
+      "value": "#F1F5FC"
     },
     {
       "name": "text_secondary",
-      "value": "#B2C4BE"
+      "value": "#C0CCDC"
     },
     {
       "name": "text_muted",
-      "value": "#849992"
+      "value": "#A6B7CE"
     },
     {
       "name": "brand_accent",
-      "value": "#247D6E"
+      "value": "#116FD4"
     },
     {
       "name": "brand_text",
-      "value": "#6FD1BC"
+      "value": "#86C5FF"
     },
     {
       "name": "brand_on_accent",
@@ -70,35 +70,63 @@
     },
     {
       "name": "divider",
-      "value": "#283734"
+      "value": "#2A3341"
     },
     {
       "name": "warn_bg",
-      "value": "#332919"
+      "value": "#3A2B1E"
     },
     {
       "name": "warn_text",
-      "value": "#E6BE78"
+      "value": "#FFC082"
     },
     {
       "name": "error_text",
-      "value": "#F28B7D"
+      "value": "#FF9496"
+    },
+    {
+      "name": "error_button",
+      "value": "#C13540"
     },
     {
       "name": "card_empty_bg",
-      "value": "#16201E"
+      "value": "#172638"
     },
     {
       "name": "card_empty_title",
-      "value": "#E7F0ED"
+      "value": "#F1F5FC"
     },
     {
       "name": "card_empty_hint",
-      "value": "#9BB0A9"
+      "value": "#C0CCDC"
     },
     {
-      "name": "favorite",
-      "value": "#FF8874"
+      "name": "favorite_over_photo",
+      "value": "#FFAE58"
+    },
+    {
+      "name": "photo_button",
+      "value": "#AA0D192A"
+    },
+    {
+      "name": "photo_loading",
+      "value": "#1C2B40"
+    },
+    {
+      "name": "banner_start",
+      "value": "#1B2C45"
+    },
+    {
+      "name": "banner_end",
+      "value": "#125480"
+    },
+    {
+      "name": "banner_ink",
+      "value": "#D6EEFF"
+    },
+    {
+      "name": "brand_warm",
+      "value": "#FFAB54"
     }
   ]
 }

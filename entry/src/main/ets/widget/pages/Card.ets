@@ -25,7 +25,7 @@ struct Card {
     Stack({alignContent: Alignment.TopEnd}) {
       Stack({alignContent: Alignment.BottomStart}) {
         Image('memory://' + photo).objectFit(ImageFit.Cover).width('100%').height('100%')
-        Column().linearGradient({angle: 180, colors: [['#00152928', 0], ['#D90C2526', 1]]})
+        Column().linearGradient({angle: 180, colors: [['#000D192A', 0], ['#D90D192A', 1]]})
           .width('100%').height('67%')
         Column({space: 4}) {
           Text(title).fontSize(15).fontWeight(FontWeight.Bold).fontColor('#FFFFFF').maxLines(1)
@@ -38,7 +38,7 @@ struct Card {
       if (this.canSkip === 'yes') {
         Row() {
           Image($r('app.media.ic_reload')).width(18).height(18)
-        }.backgroundColor('#950A2623').borderRadius(20).width(36).height(36).justifyContent(FlexAlign.Center)
+        }.backgroundColor($r('app.color.photo_button')).borderRadius(20).width(36).height(36).justifyContent(FlexAlign.Center)
           .margin({top: 9, right: 9}).accessibilityText('换一张')
           .onClick(() => {
             postCardAction(this, {action: 'message', params: {action: 'next', current: pick}})
@@ -70,7 +70,7 @@ struct Card {
         this.picture(this.photo, this.pick, this.title, this.caption)
       } else {
         Column({space: 8}) {
-          Image($r('app.media.logo')).width(42).height(42).borderRadius(11)
+          Image($r('app.media.paw_photos')).objectFit(ImageFit.Contain).width(60).height(48)
           Text(this.title).fontSize(15).fontWeight(FontWeight.Bold).fontColor($r('app.color.card_empty_title'))
           Text(this.hint).fontSize(12).fontColor($r('app.color.card_empty_hint')).textAlign(TextAlign.Center)
         }.width('100%').height('100%').padding(10).justifyContent(FlexAlign.Center)

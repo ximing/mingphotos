@@ -1,3 +1,4 @@
+import { EmptyPhotos } from './BrandArt'
 import { PhotoAlbum, isSessionExpired } from '../core/Library'
 import { Library } from '../core/Media'
 import { Feed, Thumb } from './Feed'
@@ -132,7 +133,7 @@ export struct Albums {
               Button('加载更多相册').fontSize(14).backgroundColor($r('app.color.bg_chip'))
                 .fontColor($r('app.color.brand_text')).onClick(() => this.load())
             } else if (!this.count) {
-              SymbolGlyph($r('sys.symbol.picture_on_square')).fontSize('42vp').fontColor([$r('app.color.text_muted')])
+              EmptyPhotos()
               Text(this.shared ? '还没有人向你共享相册' : '还没有创建相册')
                 .fontColor($r('app.color.text_secondary')).fontSize(15)
               if (this.shared) {
@@ -140,7 +141,7 @@ export struct Albums {
                   .fontSize(13).fontColor($r('app.color.text_muted'))
               }
             }
-          }.width('100%').padding({ top: this.count ? 8 : 64, bottom: 24 })
+          }.width('100%').padding({ top: this.count ? 8 : this.compact ? 12 : 40, bottom: 24 })
         }
       }.width('100%').layoutWeight(1).lanes(this.count ? this.columns : 1, 12).scrollBar(BarState.Auto)
         .onReachEnd(() => {

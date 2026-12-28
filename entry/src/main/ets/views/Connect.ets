@@ -1,3 +1,4 @@
+import { BrandBanner } from './BrandArt'
 import { PrivacySheet } from './PrivacySheet'
 import { Hinge } from '../core/Discovery'
 import { LoginLayout } from '../core/Layout'
@@ -19,6 +20,7 @@ struct LoginField {
         .type(this.kind).backgroundColor($r('app.color.bg_surface')).caretColor($r('app.color.brand_accent'))
         .fontSize(this.layout.spacious ? 16 : 15).fontColor($r('app.color.text_primary'))
         .placeholderColor($r('app.color.text_muted')).borderRadius(13)
+        .border({ width: 1, color: $r('app.color.divider') })
         .padding({ left: 13, right: 12 }).enableAutoFill(false).enabled(!this.busy)
         .onChange((input: string) => { this.value = input })
     }.alignItems(HorizontalAlign.Start).width('100%')
@@ -51,19 +53,9 @@ export struct Connect {
 
   @Builder
   artwork() {
-    Stack({ alignContent: Alignment.TopStart }) {
-      Image(this.layout.tallArt ? $rawfile('scene3.jpg') : $rawfile('scene1.jpg'))
-        .objectFit(ImageFit.Cover).width('100%').height('100%')
-      Column().width('100%').height('100%')
-        .linearGradient({ angle: 155, colors: [['#80112F38', 0], ['#00112F38', 0.55]] })
-      Column({ space: 6 }) {
-        Text('帧藏').fontSize(this.layout.side || this.layout.spacious ? 42 : this.layout.compact ? 27 : 33)
-          .fontWeight(FontWeight.Bold).fontColor('#FFFFFF').letterSpacing(3)
-        Text('ZHENCANG').fontSize(this.layout.side || this.layout.spacious ? 12 : 10)
-          .letterSpacing(2.5).fontColor('#FFFFFF').fontWeight(FontWeight.Bold)
-      }.alignItems(HorizontalAlign.Start)
-        .padding(this.layout.side || this.layout.spacious ? 30 : this.layout.compact ? 16 : 21)
-    }.width('100%').height(this.layout.banner || '100%').clip(true).borderRadius(this.layout.compact ? 18 : 24)
+    BrandBanner({ tall: this.layout.tallArt, compact: this.layout.compact,
+      large: this.layout.side > 0 || this.layout.spacious })
+      .width('100%').height(this.layout.banner || '100%').clip(true).borderRadius(this.layout.compact ? 18 : 24)
   }
 
   @Builder
@@ -205,7 +197,7 @@ export struct ConfirmConnection {
             .onClick(() => this.answer('different'))
         } else {
           Button(this.step === 'replace' ? '清除并切换' : '清除并退出').width('100%').height(48).fontSize(16)
-            .fontColor($r('app.color.brand_on_accent')).backgroundColor($r('app.color.error_text'))
+            .fontColor($r('app.color.brand_on_accent')).backgroundColor($r('app.color.error_button'))
             .onClick(() => this.answer('clear'))
         }
         Button('取消').width('100%').height(48).fontSize(16).backgroundColor(Color.Transparent)

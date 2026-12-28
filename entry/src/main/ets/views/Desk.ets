@@ -31,11 +31,11 @@ export struct MemoryCover {
           .objectFit(ImageFit.Cover).autoResize(true).width('100%').height('100%')
           .onError(() => { this.failed = true })
       } else if (this.failed) {
-        Text('暂无预览，点开查看').fontSize(13).fontColor('#DDEDE7')
+        Text('暂无预览，点开查看').fontSize(13).fontColor(Color.White)
       } else {
-        LoadingProgress().width(29).height(29).color('#DEF0E7')
+        LoadingProgress().width(29).height(29).color(Color.White)
       }
-    }.width('100%').height('100%').backgroundColor('#31584F')
+    }.width('100%').height('100%').backgroundColor($r('app.color.photo_loading'))
   }
 }
 
@@ -190,7 +190,7 @@ export struct Desk {
             Stack({ alignContent: Alignment.BottomStart }) {
               MemoryCover({ library: this.library, frame: f, cached: this.saved(f) })
               Column().width('100%').height('100%')
-                .linearGradient({ angle: 180, colors: [['#85051B1D', 0], ['#00051B1D', 0.4], ['#13051B1D', 0.6], ['#BA051B1D', 1]] })
+                .linearGradient({ angle: 180, colors: [['#850D192A', 0], ['#000D192A', 0.4], ['#130D192A', 0.6], ['#BA0D192A', 1]] })
               Column({ space: 4 }) {
                 if (yearsAgo(f.stamp, this.now)) {
                   Text(yearsAgo(f.stamp, this.now) + ' 年前').fontColor(Color.White).fontSize(23).fontWeight(FontWeight.Bold)
@@ -217,11 +217,11 @@ export struct Desk {
             if (!this.candidate()!.video()) {
               Button({ type: ButtonType.Circle }) {
                 if (this.picked(this.candidate()!)) {
-                  SymbolGlyph($r('sys.symbol.heart_fill')).fontSize('21vp').fontColor(['#FF8874'])
+                  SymbolGlyph($r('sys.symbol.heart_fill')).fontSize('21vp').fontColor([$r('app.color.favorite_over_photo')])
                 } else {
                   SymbolGlyph($r('sys.symbol.heart')).fontSize('21vp').fontColor([Color.White])
                 }
-              }.width(42).height(42).backgroundColor('#85062221').enabled(!this.paused)
+              }.width(42).height(42).backgroundColor($r('app.color.photo_button')).enabled(!this.paused)
                 .accessibilityText(this.picked(this.candidate()!) ? '移出精选' : '加入精选')
                 .onClick(() => this.toggleCandidate())
             }
@@ -233,7 +233,7 @@ export struct Desk {
                 SymbolGlyph($r('sys.symbol.arrow_clockwise')).fontSize('15vp').fontColor([Color.White])
                 Text('换一张').fontSize(13).fontColor(Color.White)
               }
-            }.height(38).padding({ left: 12, right: 12 }).backgroundColor('#95082222').enabled(!this.paused)
+            }.height(38).padding({ left: 12, right: 12 }).backgroundColor($r('app.color.photo_button')).enabled(!this.paused)
               .accessibilityText('换一张精彩时刻')
               .onClick(() => this.swipe.showNext())
           }
@@ -265,7 +265,7 @@ export struct Desk {
             .width('100%').height('100%').borderRadius(12).onClick(() => this.open(p))
           Button({ type: ButtonType.Circle }) {
             SymbolGlyph($r('sys.symbol.xmark')).fontSize('16vp').fontColor([Color.White])
-          }.width(33).height(33).backgroundColor('#880B2022').margin(5)
+          }.width(33).height(33).backgroundColor($r('app.color.photo_button')).margin(5)
             .accessibilityText('移出精选').enabled(!this.paused).onClick(() => this.remove(p))
         }.width((99.99 / galleryColumns(this.paneWidth)) + '%').aspectRatio(1).padding(2)
       }, (p: Selection) => p.file)
@@ -290,9 +290,9 @@ export struct Desk {
               Thumb({ library: this.library, item: f, compact: true })
               Column() {
                 SymbolGlyph(this.picked(f) ? $r('sys.symbol.heart_fill') : $r('sys.symbol.heart'))
-                  .fontSize('17vp').fontColor([this.picked(f) ? '#FF8874' : Color.White])
+                  .fontSize('17vp').fontColor([this.picked(f) ? $r('app.color.favorite_over_photo') : Color.White])
               }.width(32).height(32).justifyContent(FlexAlign.Center)
-                .backgroundColor('#90052220').borderRadius(16).margin(5)
+                .backgroundColor($r('app.color.photo_button')).borderRadius(16).margin(5)
             }.width('100%').aspectRatio(1).clip(true).borderRadius(9)
               .accessibilityText((this.picked(f) ? '移出精选 ' : '加入精选 ') + day(f.stamp))
               .enabled(!this.paused).onClick(() => this.onToggle(f))
@@ -306,6 +306,7 @@ export struct Desk {
         LoadingProgress().width(26).height(26).color($r('app.color.brand_accent'))
       } else if (this.warning || (!this.pickerCount && this.more)) {
         Button(this.warning ? '重试' : '继续查找照片').height(36).onClick(() => this.load())
+          .backgroundColor($r('app.color.brand_accent')).fontColor($r('app.color.brand_on_accent'))
       } else if (!this.pickerCount) {
         Text('此空间暂无照片').fontSize(14).fontColor($r('app.color.text_secondary'))
       }
@@ -322,8 +323,10 @@ export struct Desk {
             this.story()
             if (this.warning) {
               Button('重新加载').height(36).enabled(!this.loading).onClick(() => this.load())
+                .backgroundColor($r('app.color.brand_accent')).fontColor($r('app.color.brand_on_accent'))
             }
             Row({ space: 8 }) {
+              SymbolGlyph($r('sys.symbol.heart_fill')).fontSize('18vp').fontColor([$r('app.color.brand_warm')])
               Text('精选').fontSize(19).fontWeight(FontWeight.Bold).fontColor($r('app.color.text_primary'))
               Text(this.picks.length + ' / 24').fontSize(13).fontColor($r('app.color.text_muted')).layoutWeight(1)
               Button('选择照片').fontSize(13).height(38).padding({ left: 14, right: 14 })

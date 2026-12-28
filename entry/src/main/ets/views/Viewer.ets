@@ -383,7 +383,7 @@ export struct Viewer {
   @Builder
   round(icon: Resource, label: string, action: () => void, liked: boolean = false) {
     Button({ type: ButtonType.Circle }) {
-      SymbolGlyph(icon).fontSize('22vp').fontColor([liked ? $r('app.color.favorite') : $r('app.color.brand_text')])
+      SymbolGlyph(icon).fontSize('22vp').fontColor([liked ? $r('app.color.brand_warm') : $r('app.color.brand_text')])
     }.width(44).height(44).backgroundColor($r('app.color.bg_chip')).accessibilityText(label)
       .onClick(action)
   }

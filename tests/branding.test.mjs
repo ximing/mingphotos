@@ -42,6 +42,59 @@ test('the launcher uses a layered icon and the splash uses its flattened image',
   }
 })
 
+function luminance(hex) {
+  assert.match(hex, /^#[0-9A-Fa-f]{6}$/)
+  const [r, g, b] = hex.slice(1).match(/../g).map(pair => {
+    const c = parseInt(pair, 16) / 255
+    return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+  })
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b
+}
+
+test('the splash, page and safe areas share a canvas in both themes', () => {
+  const { module } = read('entry/src/main/module.json5')
+  assert.equal(module.abilities.find(a => a.name === module.mainElement).startWindowBackground, '$color:window')
+  const keys = []
+  for (const theme of ['base', 'dark']) {
+    const { color } = read('entry/src/main/resources/' + theme + '/element/color.json')
+    const colors = Object.fromEntries(color.map(c => [c.name, c.value]))
+    assert.equal(colors.window, colors.bg_page, theme)
+    assert.equal(Object.keys(colors).length, color.length, theme)
+    keys.push(Object.keys(colors).sort())
+  }
+  assert.deepEqual(keys[0], keys[1])
+})
+
+test('text and controls stay legible in light and dark palettes', () => {
+  for (const theme of ['base', 'dark']) {
+    const { color } = read('entry/src/main/resources/' + theme + '/element/color.json')
+    const colors = Object.fromEntries(color.map(c => [c.name, c.value]))
+    function contrast(fg, bg, minimum = 4.5) {
+      const a = luminance(colors[fg])
+      const b = luminance(colors[bg])
+      const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+      assert.ok(ratio >= minimum, theme + ' ' + fg + ' on ' + bg + ' = ' + ratio.toFixed(2))
+    }
+    for (const fg of ['text_primary', 'text_secondary', 'text_muted', 'brand_text', 'error_text']) {
+      contrast(fg, 'bg_page')
+      contrast(fg, 'bg_surface')
+    }
+    contrast('text_muted', 'bg_input')
+    contrast('brand_text', 'bg_chip')
+    contrast('brand_text', 'bg_chip_active')
+    contrast('brand_on_accent', 'brand_accent')
+    contrast('brand_on_accent', 'error_button')
+    contrast('warn_text', 'warn_bg')
+    contrast('card_empty_title', 'card_empty_bg')
+    contrast('card_empty_hint', 'card_empty_bg')
+    for (const edge of ['banner_start', 'banner_end']) {
+      contrast('banner_ink', edge)
+      contrast('text_secondary', edge)
+    }
+    contrast('brand_warm', 'bg_chip', 3)
+  }
+})
+
 test('saved sessions and backup records are isolated from other apps', () => {
   assert.equal(loginAlias('https://nas.example', 'test'), 'zc1\nhttps://nas.example\ntest')
   assert.equal(recordRoot, '/home/zhencang')

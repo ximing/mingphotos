@@ -290,7 +290,7 @@ export struct Player {
               .accessibilityText('切换播放倍速，当前 ' + this.speedLabels[this.speedIndex])
               .onClick(() => this.cycleSpeed())
             Button(this.muted ? '已静音' : '声音')
-              .fontSize(12).height(30).fontColor(this.muted ? $r('app.color.brand_accent') : $r('app.color.text_primary')).backgroundColor($r('app.color.bg_surface'))
+              .fontSize(12).height(30).fontColor(this.muted ? $r('app.color.brand_text') : $r('app.color.text_primary')).backgroundColor($r('app.color.bg_surface'))
               .padding({ left: 10, right: 10 })
               .accessibilityText(this.muted ? '取消静音' : '静音')
               .onClick(() => this.toggleMute())

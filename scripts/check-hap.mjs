@@ -32,6 +32,13 @@ for(const name of ['logo','logo_background','logo_foreground']) {
     assert.ok(width>=216,path)
   }
 }
+for (const name of ['cat_camera', 'paw_photos']) {
+  const path = media + name + '.webp'
+  const webp = entry(path)
+  assert.equal(webp.toString('ascii', 0, 4), 'RIFF', path)
+  assert.equal(webp.toString('ascii', 8, 12), 'WEBP', path)
+  assert.ok(webp.length > 1024, path)
+}
 assert.ok(entry('resources.index').includes(Buffer.from('帧藏')),'安装包缺少帧藏应用名')
 assert.deepEqual([...descriptor.module.deviceTypes].sort(), ['phone','tablet'])
 assert.equal(descriptor.app.minAPIVersion, 60000020)
@@ -55,4 +62,4 @@ for (const name of ['sun.mp4','tide.mp4',...Array.from({length:6},(_,i)=>'scene'
   const path='resources/rawfile/'+name
   assert.deepEqual(entry(path),readFileSync('entry/src/main/'+path))
 }
-console.log('Verified '+descriptor.app.bundleName+' '+descriptor.app.versionName+' including layered icon, widget, 8 demo assets and scoped backup permissions')
+console.log('Verified '+descriptor.app.bundleName+' '+descriptor.app.versionName+' including layered icon, brand illustrations, widget, 8 demo assets and scoped backup permissions')

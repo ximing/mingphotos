@@ -1,3 +1,4 @@
+import { EmptyPhotos } from './BrandArt'
 import { Frame, isSessionExpired } from '../core/Library'
 import { PhotoYear, yearSlots } from '../core/Gallery'
 import type { PhotoMode } from '../core/Gallery'
@@ -200,8 +201,10 @@ export struct Years {
               LoadingProgress().width(30).height(30).color($r('app.color.brand_accent'))
             } else if (this.error) {
               Text(this.error).fontSize(14).fontColor($r('app.color.error_text')).textAlign(TextAlign.Center)
-              Button('重新载入').fontSize(14).backgroundColor($r('app.color.brand_accent')).onClick(() => this.load())
+              Button('重新载入').fontSize(14).backgroundColor($r('app.color.brand_accent'))
+                .fontColor($r('app.color.brand_on_accent')).onClick(() => this.load())
             } else {
+              EmptyPhotos()
               Text('这个空间还没有可按年浏览的照片或视频').fontSize(15).fontColor($r('app.color.text_muted'))
             }
           }.width('100%').padding({ top: 70 })
