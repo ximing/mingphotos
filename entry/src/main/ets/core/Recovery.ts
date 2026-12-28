@@ -21,6 +21,18 @@ export interface SavedDevice {
   updated: number
 }
 
+export interface SavedBinding {
+  id: string
+  enabled: boolean
+  synced: boolean
+}
+
+export interface BindingStore {
+  read(): Promise<SavedBinding | undefined>
+  write(value: SavedBinding): Promise<void>
+  clear(): Promise<void>
+}
+
 export interface Ledger {
   deviceLog(): DeviceLog
   bindLog(id: string, enabled: boolean): void
@@ -37,7 +49,7 @@ export interface Ledger {
 export interface RecordFiles {
   newId(): string
   devices(active: () => boolean): Promise<SavedDevice[]>
-  parts(id: string, active: () => boolean): Promise<string[]>
+  parts(id: string, active: () => boolean, allowEmpty?: boolean): Promise<string[]>
   put(id: string, bytes: Uint8Array, time: number): Promise<void>
   read(id: string, part: string): Promise<Uint8Array>
   legacyDigest(file: AssetFile): Promise<string>
@@ -123,7 +135,13 @@ export class Recovery {
   notice: string = ''
   private old: boolean = false
 
-  constructor(local: Ledger, files: RecordFiles) {
+  private binding?: BindingStore
+  private retained?: SavedBinding
+  waiting?: SavedBinding
+  bindingWarning: string = ''
+
+  constructor(local: Ledger, files: RecordFiles, binding?: BindingStore) {
+    this.binding = binding
     this.local = local
     this.files = files
     this.log = local.deviceLog()
@@ -131,12 +149,64 @@ export class Recovery {
     if (this.log.enabled && this.log.pending) this.notice = '有记录尚未同步，请在卸载前点「立即同步记录」。'
   }
 
+  // Startup reads a local system entry only. The queue decides when the
+  // authenticated session is in the foreground and permitted to use Wi-Fi.
+  async loadBinding(): Promise<void> {
+    if (!this.binding) return
+    try {
+      this.retained = await this.binding.read()
+    } catch (_) {
+      this.bindingWarning = '暂时无法读取接续编号。重装后可手动找回，或重新打开映日再试。'
+      return
+    }
+    if (this.log.id) {
+      // Upgrade a previously enabled database in place. Never create a
+      // different log just because the ASSET slot is missing.
+      await this.rememberBinding()
+    } else if (this.retained) {
+      this.waiting = this.retained
+      this.notice = this.retained.enabled ? '检测到本机的群晖记录，等待接续。' :
+        '这台设备曾暂停保存。确认接续后再读取群晖记录。'
+    }
+  }
+
+  async rememberBinding(): Promise<void> {
+    if (!this.binding || !this.log.id) return
+    const current: SavedBinding = { id:this.log.id, enabled:this.log.enabled, synced:this.log.updated > 0 }
+    const prior = this.retained
+    if (prior && prior.id === current.id && prior.enabled === current.enabled && prior.synced === current.synced) return
+    try {
+      await this.binding.write(current)
+      this.retained = current
+      this.bindingWarning = ''
+    } catch (_) {
+      this.bindingWarning = '系统未保存接续编号。重装后请手动找回旧设备记录。'
+      if (!current.enabled && prior?.enabled) {
+        try {
+          await this.binding.clear()
+          this.retained = undefined
+        } catch (_) {
+          this.bindingWarning = '系统未能更新接续设置，重装后可能仍会尝试接续。'
+        }
+      }
+    }
+  }
+
+  async abandonBinding(): Promise<void> {
+    if (!this.waiting || this.log.id) return
+    await this.binding?.clear()
+    this.waiting = undefined
+    this.retained = undefined
+    this.bindingWarning = ''
+    this.notice = '已取消自动接续。群晖文件保留，你仍可手动找回。'
+  }
+
   refresh(): void {
     this.log = this.local.deviceLog()
     this.old = this.local.hasOldPrints()
   }
 
-  label(): string { return deviceLabel(this.log.id) }
+  label(): string { return deviceLabel(this.log.id || this.waiting?.id || '') }
 
   fingerprint(files: AssetFile[], moving: boolean): string { return contentPrint(files, moving) }
 
@@ -159,7 +229,7 @@ export class Recovery {
   }
 
   async discover(active: () => boolean): Promise<void> {
-    if (this.log.id) return
+    if (this.log.id || this.waiting) return
     this.check(active)
     this.choices = []
     const found = await this.files.devices(active)
@@ -169,7 +239,7 @@ export class Recovery {
   }
 
   enable(value: boolean): void {
-    if (!value && !this.log.id) return
+    if (this.waiting || (!value && !this.log.id)) return
     const id = this.log.id || this.files.newId()
     if (!validDevice(id)) throw invalid()
     this.local.bindLog(id, value)
@@ -200,11 +270,36 @@ export class Recovery {
 
   async restore(id: string, active: () => boolean): Promise<void> {
     const choice = this.choices.find((entry: SavedDevice) => entry.id === id)
-    if (!choice || !validDevice(id) || this.log.id) throw invalid()
+    if (!choice || this.waiting) throw invalid()
+    await this.importDevice(id, false, active)
+  }
+
+  async resumeBinding(active: () => boolean): Promise<void> {
+    const retained = this.waiting
+    if (!retained) return
+    await this.importDevice(retained.id, !retained.synced, active)
+  }
+
+  private async importDevice(id: string, allowEmpty: boolean, active: () => boolean): Promise<void> {
+    if (!validDevice(id) || this.log.id) throw invalid()
     this.check(active)
-    const parts = await this.files.parts(id, active)
+    // The retained (or explicitly selected) full identifier is the sole
+    // candidate. Never enumerate the account's other devices on startup.
+    const parts = await this.files.parts(id, active, allowEmpty)
     this.check(active)
-    if (!parts.length || parts.some((name: string) => !validPart(name))) throw invalid()
+    if (!parts.length) {
+      if (!allowEmpty) throw invalid()
+      this.local.bindLog(id, true)
+      this.refresh()
+      this.waiting = undefined
+      this.notice = '已沿用原设备编号，完成首次备份后会保存记录。'
+      return
+    }
+    let updated = 0
+    for (const name of parts) {
+      if (!validPart(name)) throw invalid()
+      updated = Math.max(updated, Number(name.slice(4,17)))
+    }
     this.local.discardPrints()
     try {
       for (const part of parts) {
@@ -213,12 +308,13 @@ export class Recovery {
         this.check(active)
         this.local.stagePrints(decodePrints(id, bytes))
       }
-      this.local.acceptPrints(id, choice.updated)
+      this.local.acceptPrints(id, updated)
     } catch (err) {
       if (active()) this.local.discardPrints()
       throw err as Error
     }
     this.refresh()
+    this.waiting = undefined
     this.choices = []
     this.notice = '已接续 ' + this.label() + (this.log.pending ?
       '。另有本机记录待保存，可点「立即同步记录」。' : '。下次备份会先比对本机记录。')

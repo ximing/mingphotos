@@ -85,8 +85,33 @@ const io = {
   close: async () => { state.fdClosed++ },
   copyFile: async (fd, file) => fs.writeFileSync(file, state.short ? fd.subarray(1) : fd)
 }
+// The system asset store outlives the simulated app sandbox.
+const persistent = new Map()
+const asset = {
+  Tag:{ALIAS:1,SECRET:2,RETURN_TYPE:3,ACCESSIBILITY:4,SYNC_TYPE:5,IS_PERSISTENT:6,CONFLICT_RESOLUTION:7},
+  ReturnType:{ALL:1},Accessibility:{DEVICE_FIRST_UNLOCKED:1},SyncType:{NEVER:0},
+  ConflictResolution:{OVERWRITE:0},ErrorCode:{NOT_FOUND:24000002},
+  async query(attrs) {
+    const key=Buffer.from(attrs.get(this.Tag.ALIAS)).toString()
+    assert.equal(attrs.get(this.Tag.RETURN_TYPE),this.ReturnType.ALL)
+    if (!persistent.has(key)) throw {code:this.ErrorCode.NOT_FOUND}
+    return [new Map(persistent.get(key))]
+  },
+  async add(attrs) {
+    const key=Buffer.from(attrs.get(this.Tag.ALIAS)).toString()
+    assert.equal(key,'yingri.backup.device.v1')
+    assert.equal(attrs.get(this.Tag.SYNC_TYPE),this.SyncType.NEVER)
+    assert.equal(attrs.get(this.Tag.IS_PERSISTENT),true)
+    assert.equal(attrs.get(this.Tag.CONFLICT_RESOLUTION),this.ConflictResolution.OVERWRITE)
+    persistent.set(key,new Map(attrs))
+  },
+  async remove(attrs) {
+    const key=Buffer.from(attrs.get(this.Tag.ALIAS)).toString()
+    if (!persistent.delete(key)) throw {code:this.ErrorCode.NOT_FOUND}
+  }
+}
 globalThis.mingAssetKit = {
-  relationalStore,
+  asset, relationalStore,
   bundleManager: {BundleFlag:{GET_BUNDLE_INFO_WITH_REQUESTED_PERMISSION:16},
     getBundleInfoForSelfSync:()=>({reqPermissionDetails:state.acl?[{name:'ohos.permission.READ_IMAGEVIDEO'}]:[]})},
   connection: {getDefaultNetSync:()=>1,NetBearType:{BEARER_WIFI:1},getNetCapabilitiesSync:()=>({bearerTypes:[1]})},
@@ -97,7 +122,8 @@ globalThis.mingAssetKit = {
     const hash = createHash(algorithm)
     return {update:bytes=>hash.update(Buffer.from(bytes)),digest:()=>hash.digest('hex').toUpperCase()}
   }, hash:async (p,algo)=>createHash(algo).update(fs.readFileSync(p)).digest('hex').toUpperCase()},
-  util:{generateRandomUUID:randomUUID,TextEncoder:class { encodeInto(t) {return new TextEncoder().encode(t)} }},
+  util:{generateRandomUUID:randomUUID,TextDecoder:class {decodeToString(value){return new TextDecoder().decode(value)}},
+    TextEncoder:class { encodeInto(t) {return new TextEncoder().encode(t)} }},
   photoAccessHelper:ph,
   abilityAccessCtrl: {
     createAtManager: () => ({
@@ -124,7 +150,7 @@ registerHooks({
   },
   load(url, ctx, next) {
     if(url==='mock:asset-kit') return {format:'module',shortCircuit:true,source:
-      'export const {relationalStore,connection,bundleManager,rcp,deviceInfo,abilityAccessCtrl,dataSharePredicates,fileIo,fileUri,hash,statfs,photoAccessHelper,util}=globalThis.mingAssetKit; export const common={},Permissions={},BusinessError={}'}
+      'export const {asset,relationalStore,connection,bundleManager,rcp,deviceInfo,abilityAccessCtrl,dataSharePredicates,fileIo,fileUri,hash,statfs,photoAccessHelper,util}=globalThis.mingAssetKit; export const common={},Permissions={},BusinessError={}'}
     if(url.endsWith('.ets')) return {format:'module',shortCircuit:true,
       source:stripTypeScriptTypes(fs.readFileSync(new URL(url),'utf8'))}
     return next(url,ctx)
@@ -140,6 +166,7 @@ function sample(n,name,album,kind='photo') {
     get(field){if(!(field in this))throw Error('unsupported');return this[field]}}
 }
 function setup(t) {
+  persistent.clear()
   deviceInfo.sdkApiVersion=24
   const root=fs.mkdtempSync(path.join(os.tmpdir(),'ming-assets-'))
   const ctx={cacheDir:root,applicationInfo:{accessTokenId:5}}
@@ -624,4 +651,136 @@ test('demo avoids opening a database, and another owner never receives old recei
   assert.deepEqual(second.catalog.candidates(['x.jpg']),[])
   assert.equal(second.catalog.lookup(['old']).excluded.size,0)
   await second.catalog.close()
+})
+
+test('persistent recovery survives removal of the RDB, scopes logins, and is cleared on explicit logout',async t=>{
+  const {root,assets,phone}=setup(t)
+  state.picked={photoUris:[assets[2].uri],movingPhotoBadgeStates:[0]}
+  const {DeviceBinding}=await import('../entry/src/main/ets/core/DeviceBinding.ets')
+  const {openBackup,closeCatalog,forgetBackup}=await import('../entry/src/main/ets/core/BackupStore.ets')
+  const {LocalPhotos}=await import('../entry/src/main/ets/core/Sync.ts')
+  const owner=(user='photo-owner',route='192.168.0.2',server='nas.example.test:5001')=>JSON.stringify([server,route,user])
+  const local=new DeviceBinding(owner())
+  const copies=new Map()
+  const calls=[]
+  let view
+  const wire={
+    async stationPost(h,body) {
+      const f=body.fields
+      assert.equal(f.overwrite,'false')
+      assert.match(f.path,/^\/home\/yingri\/yr-Mate_80-[a-f0-9]{32}$/)
+      copies.set(f.path+'/'+f.file.remoteFileName,new Uint8Array(fs.readFileSync(f.file.contentOrPath)))
+      calls.push('save')
+      return {success:true}
+    },
+    async post(url,h,body) {
+      const params=Object.fromEntries(new URLSearchParams(body))
+      const folder=JSON.parse(params.folder_path)
+      assert.equal(params.api,'SYNO.FileStation.List')
+      assert.equal(folder,'/home/yingri/'+(await local.read()).id)
+      const entries=Array.from(copies.keys()).map(path=>({path,name:path.split('/').pop(),isdir:false}))
+      calls.push('parts')
+      return {success:true,data:{offset:0,total:entries.length,files:entries}}
+    },
+    async recordFile(h,body) {
+      const p=Object.fromEntries(new URLSearchParams(body))
+      const [path]=JSON.parse(p.path)
+      calls.push('read')
+      return copies.get(path)
+    }
+  }
+  function app(account) {
+    const client={demo:false,wire,local:new LocalPhotos(),api:{headers:()=>({}),mediaEndpoint:()=>'https://nas.example.test:5001/webapi/entry.cgi'}}
+    return backupFor(state.ctx,client,account,v=>view=v)
+  }
+  state.ctx.filesDir=root
+  const {catalog}=await openBackup(state.ctx,owner())
+  const [ref]=await phone.pick()
+  catalog.savePrint(ref.key,digest(assets[2].bytes))
+  closeCatalog(catalog)
+  const first=await app(owner())
+  assert.equal(persistent.size,0)
+  await first.manageLog('enable')
+  assert.equal(persistent.size,1,view.bindingWarning)
+  const binding=await local.read()
+  assert.ok(binding.synced)
+  assert.equal((await new DeviceBinding(owner('someone-else')).read()),undefined)
+  assert.equal((await new DeviceBinding(owner('photo-owner','','nas.example.test:10001')).read()),undefined)
+  assert.equal((await new DeviceBinding(owner('photo-owner','192.168.0.3')).read()).id,binding.id)
+  const payload=JSON.parse(Buffer.from([...persistent.values()][0].get(asset.Tag.SECRET)).toString())
+  assert.deepEqual(Object.keys(payload).sort(),['enabled','id','scope','synced'])
+  assert.doesNotMatch(JSON.stringify(payload),/photo-owner|192\.168|example\.test|other\.jpg|file:\/\//)
+  first.close()
+  // A new app sandbox sees the same OS-managed slot. No old RDB is copied.
+  state.ctx.filesDir=path.join(root,'other')
+  fs.mkdirSync(state.ctx.filesDir)
+  const other=await app(owner('different'))
+  other.foreground(true)
+  assert.equal(view.logWaiting,false)
+  assert.equal(view.logName,'')
+  assert.deepEqual(calls,['save'])
+  other.close()
+  state.ctx.filesDir=path.join(root,'reinstalled')
+  fs.mkdirSync(state.ctx.filesDir)
+  deviceInfo.marketName='New Model Label'
+  t.after(()=>{deviceInfo.marketName='Mate 80'})
+  const q=await app(owner())
+  assert.equal(view.logWaiting,true)
+  assert.deepEqual(calls,['save'])
+  q.foreground(true)
+  for(let i=0;i<100 && view.logBusy;i++) await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(view.logCount,1,view.logMessage)
+  assert.equal(view.logName,'Mate 80 · '+binding.id.slice(-8))
+  assert.equal(view.historyCount,0)
+  assert.equal(view.automatic,false)
+  assert.equal(state.requests,0)
+  await q.pick()
+  assert.equal(view.known,1)
+  await q.run()
+  q.close()
+  const again=await app(owner())
+  again.foreground(true)
+  assert.equal(view.logWaiting,false)
+  assert.equal(view.logEnabled,true)
+  assert.deepEqual(calls,['save','parts','read'])
+  again.close()
+  await forgetBackup(state.ctx)
+  assert.equal(persistent.size,0)
+  assert.equal((await local.read()),undefined)
+  assert.equal(copies.size,1)
+})
+
+test('a silently dropped system write cannot be reported as a retained identifier',async t=>{
+  setup(t)
+  const {DeviceBinding}=await import('../entry/src/main/ets/core/DeviceBinding.ets')
+  const binding=new DeviceBinding('original')
+  const add=asset.add
+  t.after(()=>{asset.add=add})
+  asset.add=async()=>{}
+  await assert.rejects(binding.write({id:'yr-Test-'+'e'.repeat(32),enabled:true,synced:false}),/未能保存/)
+})
+
+test('explicit account replacement clears the previous slot, and a delayed write cannot reverse logout',async t=>{
+  const {root}=setup(t)
+  state.ctx.filesDir=root
+  const {DeviceBinding,clearDeviceBinding}=await import('../entry/src/main/ets/core/DeviceBinding.ets')
+  const {openBackup,closeCatalog}=await import('../entry/src/main/ets/core/BackupStore.ets')
+  const link={id:'yr-Mate_80-'+'2'.repeat(32),enabled:true,synced:true}
+  const binding=new DeviceBinding('original')
+  const old=await openBackup(state.ctx,'original')
+  closeCatalog(old.catalog)
+  await binding.write(link)
+  const next=await openBackup(state.ctx,'another')
+  closeCatalog(next.catalog)
+  assert.equal((await binding.read()),undefined)
+  const add=asset.add
+  let release
+  const wait=new Promise(r=>{release=r})
+  asset.add=async attrs=>{await wait;return add.call(asset,attrs)}
+  t.after(()=>{asset.add=add})
+  const writing=binding.write(link)
+  const removing=clearDeviceBinding()
+  release()
+  await Promise.all([writing,removing])
+  assert.equal(persistent.size,0)
 })

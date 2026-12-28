@@ -5,7 +5,7 @@ import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 
 const main = fileURLToPath(new URL('../entry/src/main/', import.meta.url))
-const permissions = new Set(['ohos.permission.INTERNET', 'ohos.permission.GET_NETWORK_INFO', 'ohos.permission.READ_IMAGEVIDEO'])
+const permissions = new Set(['ohos.permission.INTERNET', 'ohos.permission.GET_NETWORK_INFO', 'ohos.permission.STORE_PERSISTENT_DATA', 'ohos.permission.READ_IMAGEVIDEO'])
 const endpoints = new Set([
   'SYNO.API.Auth', 'SYNO.Foto.', 'SYNO.FotoTeam.',
   'SYNO.Foto.Browse.Album', 'SYNO.Foto.Sharing.Misc', 'SYNO.Foto.Download',
@@ -43,6 +43,9 @@ export function checkSource(file, text) {
     if (!permissions.has(name)) reject('未审核的应用权限 ' + name)
   }
 
+  if (/\bIS_PERSISTENT\b/.test(code) && file !== 'core/DeviceBinding.ets') reject('仅接续编号可以跨卸载保留')
+  if (file === 'core/DeviceBinding.ets' && (!code.includes('attrs.set(asset.Tag.SYNC_TYPE, asset.SyncType.NEVER)') ||
+    !code.includes('attrs.set(asset.Tag.IS_PERSISTENT, true)'))) reject('请核对本机接续编号的存储范围')
   const upload = file === 'core/Upload.ts'
   const records = file === 'core/RecordFiles.ets'
   if (file === 'core/Recovery.ts' && !/^export const recordRoot = '\/home\/yingri'\s*$/m.test(code)) {
@@ -66,7 +69,9 @@ export function checkSource(file, text) {
 
   // Keep the reviewed fields together and pass them directly to send().
   // Ignore whitespace between tokens, preserving literal values.
-  let rest = code
+  // ConflictResolution applies only to the app's local recovery slot.
+  let rest = file === 'core/DeviceBinding.ets' ?
+    code.replace('attrs.set(asset.Tag.CONFLICT_RESOLUTION, asset.ConflictResolution.OVERWRITE)', '') : code
   if (upload) {
     const form = /const\s+fields\s*:[^={]+=\s*\{([^{}]+)\}\s*const\s+reply\s*=\s*await\s+station\.send\(\s*fields\s*,\s*target\s*\)/
     const args = form.exec(code)?.[1].replace(/'[^']*'|\s+/g, token => token.trim())
@@ -114,7 +119,7 @@ export function checkOriginals() {
   checkSource('module.json5', readFileSync(join(main, 'module.json5'), 'utf8'))
   const dir = join(main, 'ets')
   const files = readdirSync(dir, { recursive: true }).filter(file => /\.(?:ets|ts|m?js)$/.test(file))
-  for (const required of ['core/Upload.ts', 'core/Phone.ets', 'core/RecordFiles.ets', 'core/Recovery.ts']) {
+  for (const required of ['core/Upload.ts', 'core/Phone.ets', 'core/RecordFiles.ets', 'core/Recovery.ts', 'core/DeviceBinding.ets']) {
     if (!files.includes(required)) throw new Error('缺少原件检查目标 ' + required)
   }
   for (const file of files) checkSource(file, readFileSync(join(dir, file), 'utf8'))

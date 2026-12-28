@@ -2,6 +2,7 @@ import { common, bundleManager } from '@kit.AbilityKit'
 import { BusinessError } from '@kit.BasicServicesKit'
 import { closeCatalog, openBackup } from './BackupStore'
 import { Recovery } from './Recovery'
+import { DeviceBinding } from './DeviceBinding'
 import { PersonalRecords } from './RecordFiles'
 import { BackupCatalog } from './Catalog'
 import { connection } from '@kit.NetworkKit'
@@ -77,10 +78,10 @@ class Handset implements BackupPort {
   recovery: Recovery
   private phone: Phone
   private library: Library
-  constructor(ctx: common.UIAbilityContext, library: Library, catalog: BackupCatalog) {
+  constructor(ctx: common.UIAbilityContext, library: Library, catalog: BackupCatalog, owner: string) {
     if (!library.api || !library.wire) throw new Error('请先连接群晖')
     this.history = catalog
-    this.recovery = new Recovery(catalog, new PersonalRecords(library.api, library.wire, ctx.cacheDir))
+    this.recovery = new Recovery(catalog, new PersonalRecords(library.api, library.wire, ctx.cacheDir), new DeviceBinding(owner))
     this.phone = new Phone(ctx)
     this.sync = new PersonalSync(library, this.phone, catalog)
     this.library = library
@@ -187,7 +188,8 @@ export async function backupFor(ctx: common.UIAbilityContext, library: Library, 
   if (!albumCapable()) saved.config.automatic = false
   let port: Handset | undefined = undefined
   try {
-    port = new Handset(ctx, library, saved.catalog)
+    port = new Handset(ctx, library, saved.catalog, owner)
+    await port.recovery.loadBinding()
     return new BackupQueue(port, saved.config, report)
   } catch (err) {
     if (port) port.close()

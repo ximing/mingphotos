@@ -26,8 +26,8 @@ if (app?.signingConfigs?.length !== 0 || app.products?.some(p=>p.signingConfig))
   throw new Error('请从 git archive 解压并使用无签名配置的源码副本。请保留本机签名设置。')
 }
 const permissions = parsed('entry/src/main/module.json5').module.requestPermissions.map(p=>p.name).sort()
-if (permissions.join(',')!=='ohos.permission.GET_NETWORK_INFO,ohos.permission.INTERNET') {
-  throw new Error('此脚本只构建仅含两项网络权限的手选版。')
+if (permissions.join(',')!=='ohos.permission.GET_NETWORK_INFO,ohos.permission.INTERNET,ohos.permission.STORE_PERSISTENT_DATA') {
+  throw new Error('手选版只接受两项网络权限和接续编号持久化权限。')
 }
 checkOriginals()
 JS

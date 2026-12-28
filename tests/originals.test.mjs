@@ -58,6 +58,16 @@ test('only the device log adapter can add a non-overwriting record in the person
   assert.throws(() => checkSource('core/New.ets', "api: 'SYNO.FileStation.Download'"), /NAS/)
 })
 
+test('only the local backup identifier can set persistence and its storage must stay device-only',()=>{
+  const file='core/DeviceBinding.ets'
+  const code=source(file)
+  checkSource(file,code)
+  assert.throws(()=>checkSource(file,code.replace('SyncType.NEVER','SyncType.THIS_DEVICE')),/接续编号/)
+  assert.throws(()=>checkSource(file,code.replace('IS_PERSISTENT, true','IS_PERSISTENT, false')),/接续编号/)
+  assert.throws(()=>checkSource('core/VaultStore.ets','attrs.set(asset.Tag.IS_PERSISTENT,true)'),/接续编号/)
+  assert.throws(()=>checkSource(file,code+"\nconst args = {overwrite: 'true'}"),/覆盖/)
+})
+
 test('reject gallery writes, deletion, media URI mutations and extra permissions', () => {
   for (const snippet of [
     "const write = 'ohos.permission.WRITE_IMAGEVIDEO'", 'helper.deleteAssets(uris)',

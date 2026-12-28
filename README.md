@@ -13,7 +13,7 @@
 
 登录前可直接阅读[隐私政策](docs/privacy.html)。打开真实相册会先询问是否同意连接，取消后仍可浏览演示。政策源文件位于 `docs/privacy.zh-CN.json`，改动后运行 `node scripts/build-privacy.mjs` 同步应用内正文与公开 HTML。执行 `node scripts/build-privacy.mjs --check` 检查一致性。
 
-发布时从待发布提交的 `git archive` 解压到空目录，保留原工程的本机调试配置。进入解压目录，运行 `bash scripts/build-store-unsigned.sh` 构建手选版。检查脚本要求 release 模式、手机和平板、两项网络权限，并核对图标、卡片与演示资源。正式发布需另用匹配的发布证书和本应用的发布 Profile 签名，使用华为签名工具验签，并用 `node scripts/check-store-app.mjs <已签名.app>` 复核内容。密钥、签名配置和个人资料不入库。DevEco Studio 可能在本机写入 `build-profile.json5`，提交前务必确认 `app.signingConfigs` 仍为空数组。
+发布时从待发布提交的 `git archive` 解压到空目录，保留原工程的本机调试配置。进入解压目录，运行 `bash scripts/build-store-unsigned.sh` 构建手选版。检查脚本要求 release 模式、手机和平板、两项网络权限和接续编号持久化权限，并核对图标、卡片与演示资源。正式发布需另用匹配的发布证书和本应用的发布 Profile 签名，使用华为签名工具验签，并用 `node scripts/check-store-app.mjs <已签名.app>` 复核内容。密钥、签名配置和个人资料不入库。DevEco Studio 可能在本机写入 `build-profile.json5`，提交前务必确认 `app.signingConfigs` 仍为空数组。
 
 ## 在手机或平板上调试
 
@@ -62,7 +62,10 @@
 
 - 在「备份 → 群晖去重记录」点「为本机新建记录」。已有指纹立即同步，之后在备份结束时仅追加有变化的记录。没有新增或待重试的记录时，不会为此访问群晖。卸载前请确认上次同步时间，必要时点「立即同步记录」。
 - 首次有内容写入时，在当前账号的 `/home/yingri/` 下按机型和随机编号分目录保存。每个文件最多 4096 条，普通照片约 65 字节一条，动态照片约 97 字节一条，另有文件头和文件系统开销。暂停、退出或卸载会保留群晖端文件。
-- 重装后先登录原账号，点「找回旧设备记录」，按机型、编号末 8 位和更新时间选择，确认接续。只读取选中的目录，合并到本机并继续保存。不恢复相册授权、自动备份、未完成任务或原件路径。同型号设备也各用自己的编号，请勿共用。
+- 开启后，映日通过鸿蒙 [Asset Store Kit](https://developer.huawei.com/consumer/cn/doc/harmonyOS-GUIDES/asset-store-kit-overview/) 在本机保留接续编号、服务器与账号的匹配摘要、保存开关和已同步标志。旧版已开启的设备在升级后沿用原编号。该条目不跨设备同步，不含密码或照片。
+- 同一台设备重装同一应用后，登录相同的群晖地址、端口和账号。若本机已没有绑定且系统还保留编号，映日会在前台按网络设置读取该设备目录。校验通过后合并去重记录，不恢复相册授权、自动备份、未完成任务或原件路径。暂停保存后重装会等你确认。正常打开且本机绑定仍在时，无需从群晖下载记录。
+- 接续中断可点「重试接续」。已同步的目录丢失或记录校验失败时，先暂停新备份。点「取消自动接续」并确认后，可以手动选择其他记录。若换机、恢复出厂设置、换应用身份、变更地址或系统未保留编号，可点「找回旧设备记录」，按机型、编号末 8 位和更新时间选择，确认接续。
+- 主动退出并清除本机记录、确认切换到其他连接时会清除原来的本机绑定。请不要在卸载前主动退出清除记录，除非希望下次手动选择。同型号设备也各用自己的编号，请勿共用。
 - 先按版本跳过。地址变化时，对已授权的文件在本机按内容查重，动态照片要求主图和短片都一致。新版命中后记住新版本。旧记录只有完整的单文件摘要时才可辅助匹配，缺少配套短片摘要的旧动态照片须重新核对。未同步、缺失或尚未找回的记录无法阻止再次上传。
 - 找回的指纹只说明曾备份过，不代表文件仍在群晖。记录文件中没有照片、文件名、原件地址或密码。备份原件的目录不变。
 
@@ -76,7 +79,7 @@
 
 ### 可选的相册自动备份
 
-标准构建只声明联网与网络状态权限，使用[系统选择器授权的 URI](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/arkts-apis-photoaccesshelper-photoaccesshelper)。若需前台扫描，先按[华为的受限权限说明](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/restricted-permissions/)为应用申请 `ohos.permission.READ_IMAGEVIDEO`，获得[含相应 ACL 的签名 Profile](https://developer.huawei.com/consumer/cn/doc/app/agc-help-apply-acl-0000002394212138?docScope=all) 后，使用以下构建开关。签名时核对应用包名、证书和 Profile 中的授权，调试时还需核对设备。打开声明本身不会授予权限。签名缺失时设备可能报 9568289。
+标准构建声明联网、网络状态和[接续编号持久化权限](https://developer.huawei.com/consumer/cn/doc/harmonyos-guides/permissions-for-all/)（`ohos.permission.STORE_PERSISTENT_DATA`），使用[系统选择器授权的 URI](https://developer.huawei.com/consumer/cn/doc/harmonyos-references/arkts-apis-photoaccesshelper-photoaccesshelper)。若需前台扫描，先按[华为的受限权限说明](https://developer.huawei.com/consumer/cn/doc/harmonyOS-guides/restricted-permissions/)为应用申请 `ohos.permission.READ_IMAGEVIDEO`，获得[含相应 ACL 的签名 Profile](https://developer.huawei.com/consumer/cn/doc/app/agc-help-apply-acl-0000002394212138?docScope=all) 后，使用以下构建开关。签名时核对应用包名、证书和 Profile 中的授权，调试时还需核对设备。打开声明本身不会授予权限。签名缺失时设备可能报 9568289。
 
 ```sh
 node scripts/album-mode.mjs --enable

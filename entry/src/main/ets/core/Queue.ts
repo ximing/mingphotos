@@ -139,6 +139,9 @@ export class TransferView {
   known: number = 0
   historyCount: number = 0
   logBusy: boolean = false
+  logWaiting: boolean = false
+  logPaused: boolean = false
+  bindingWarning: string = ''
   logName: string = ''
   logUpdated: number = 0
   logCount: number = 0
@@ -232,6 +235,7 @@ export class BackupQueue {
   private alive: boolean = true
   private visible: boolean = true
   private logBusy: boolean = false
+  private attemptedBinding: boolean = false
   private confirmed: boolean = false
   private pausing: boolean = false
   private blocked: boolean = false
@@ -438,6 +442,9 @@ export class BackupQueue {
     const log = this.port.recovery
     if (log) {
       snap.logBusy = this.logBusy
+      snap.logWaiting = !!log.waiting
+      snap.logPaused = log.waiting?.enabled === false
+      snap.bindingWarning = log.bindingWarning
       snap.logName = log.label()
       snap.logEnabled = log.log.enabled
       snap.logUpdated = log.log.updated
@@ -497,6 +504,10 @@ export class BackupQueue {
   }
 
   private free(): boolean {
+    return !this.port.recovery?.waiting && this.available()
+  }
+
+  private available(): boolean {
     return this.alive && !this.logBusy && ['idle', 'done', 'cancelled'].includes(this.view.phase)
   }
 
@@ -509,32 +520,51 @@ export class BackupQueue {
     if (!log?.log.enabled || !this.alive) return
     try {
       await log.flush(() => this.mayLog())
+      if (this.alive) await log.rememberBinding()
     } catch (_) {
-      if (this.alive) { try { log.refresh() } catch (_) {} }
+      if (this.alive) {
+        // Some chunks may already be acknowledged when the tail fails.
+        try {
+          log.refresh()
+          if (log.log.updated) await log.rememberBinding()
+        } catch (_) {}
+      }
       log.notice = '记录未同步到群晖，本机进度已保留。请检查网络和 File Station 权限后重试。'
     }
   }
 
   async manageLog(action: string, id: string = ''): Promise<void> {
     const log = this.port.recovery
-    if (!log || !this.free()) return
+    if (!log || !this.available()) return
+    if (log.waiting && action !== 'resume' && action !== 'abandon') return
     this.logBusy = true
     this.show()
     try {
-      if (action === 'disable') log.enable(false)
-      else if (action === 'list' || action === 'restore') {
+      if (action === 'abandon') {
+        await log.abandonBinding()
+      } else if (action === 'enable' || action === 'disable') {
+        log.enable(action === 'enable')
+        await log.rememberBinding()
+        if (action === 'enable') await this.flushLog()
+      } else if (action === 'save') {
+        await this.flushLog()
+      } else if (action === 'list' || action === 'restore' || action === 'resume') {
         if (!this.mayLog()) throw new Error('请连接 Wi-Fi 或调整网络设置后重试')
         if (action === 'list') await log.discover(() => this.mayLog())
         else {
-          await log.restore(id, () => this.mayLog())
+          if (action === 'resume') {
+            this.attemptedBinding = true
+            await log.resumeBinding(() => this.mayLog())
+          } else await log.restore(id, () => this.mayLog())
+          if (this.alive) await log.rememberBinding()
           this.revision++
         }
-      } else if (action === 'enable' || action === 'save') {
-        if (action === 'enable') log.enable(true)
-        await this.flushLog()
       }
     } catch (err) {
-      log.notice = (err as Error).message || '无法处理群晖记录，请稍后重试'
+      if (action === 'resume' && !this.mayLog()) this.attemptedBinding = false
+      log.notice = action === 'resume' ?
+        '接续未完成。请检查 Wi-Fi、原设备目录和 File Station 权限后重试。' :
+        (err as Error).message || '无法处理群晖记录，请稍后重试'
     } finally {
       this.logBusy = false
       this.show()
@@ -552,6 +582,17 @@ export class BackupQueue {
   // Automatic checks never open a permission dialog.
   check(): void {
     if (this.closingAuto || this.logBusy) return
+    const log = this.port.recovery
+    if (log?.waiting) {
+      if (log.waiting.enabled && !this.attemptedBinding && this.visible) {
+        if (this.mayLog()) this.manageLog('resume')
+        else {
+          log.notice = '等待 Wi-Fi，连接后回到映日即可接续。'
+          this.show()
+        }
+      }
+      return
+    }
     if (this.cfg.initializing && !this.startingBaseline && this.cfg.automatic) {
       this.view.message = '上次未能记录新增起点，请重新选择相册和备份方式。'
       this.show()
@@ -579,11 +620,12 @@ export class BackupQueue {
   }
 
   setWifi(value: boolean): void {
-    if (this.closingAuto || (!this.free() && this.view.phase !== 'paused')) return
+    if (this.closingAuto || (!this.available() && this.view.phase !== 'paused')) return
     this.cfg.wifi = value
     this.view.message = ''
     this.persist()
     this.show()
+    if (this.port.recovery?.waiting) this.check()
   }
 
   private stopAutomatic(): boolean {

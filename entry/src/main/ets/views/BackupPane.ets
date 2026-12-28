@@ -166,9 +166,10 @@ export struct BackupPane {
   @State private tasks: boolean = false
   @State private videos: boolean = false
   @State private chosenLog: string = ''
+  @State private confirmUnlink: boolean = false
 
   private free(): boolean {
-    return !this.state.logBusy && ['idle', 'done', 'cancelled'].includes(this.state.phase)
+    return !this.state.logWaiting && !this.state.logBusy && ['idle', 'done', 'cancelled'].includes(this.state.phase)
   }
 
   private title(): string {
@@ -419,10 +420,12 @@ export struct BackupPane {
             '手动核对不会上传。需要恢复已删除的照片时，请核对后再确认补传。')
         }
         if (this.state.logBusy) {
-          this.hint('正在处理群晖记录，请保持应用在前台。')
+          this.hint(() => this.state.logWaiting ? '正在接续本机去重记录，请保持应用在前台。' : '正在处理群晖记录，请保持应用在前台。')
+        } else if (this.state.logWaiting) {
+          this.hint('请先在「群晖去重记录」完成接续，避免再次上传已从群晖删除的照片。')
         } else if (this.free()) {
           if (!this.demo && !this.state.logName && !this.state.historyCount) {
-            this.hint('重装后，请先在「群晖去重记录」里找回旧记录，再开始备份。')
+            this.hint('如果重装后没有自动接续，可在「群晖去重记录」手动找回旧记录。')
           }
           this.primary(() => this.demo ? '选择 3 项演示素材' : '从图库选择照片和视频', () => this.pick())
           if (!this.demo) { this.secondary(() => '只选动态照片', () => this.pick(true)) }
@@ -466,20 +469,36 @@ export struct BackupPane {
   recordSettings() {
     Row() {
       Text('群晖去重记录').fontColor($r('app.color.text_primary')).fontSize(17).fontWeight(FontWeight.Bold).layoutWeight(1)
-      Text(this.state.logEnabled ? '已开启' : this.state.logName ? '已暂停' : '未开启')
+      Text(this.state.logWaiting ? (this.state.logBusy ? '接续中' : '待接续') :
+        this.state.logEnabled ? '已开启' : this.state.logName ? '已暂停' : '未开启')
         .fontColor($r('app.color.brand_text')).fontSize(13)
     }.width('100%')
     if (this.state.logName) {
-      this.hint(() => this.state.logName + '  ·  本机 ' + this.state.logCount + ' 条')
+      this.hint(() => this.state.logWaiting ? this.state.logName : this.state.logName + '  ·  本机 ' + this.state.logCount + ' 条')
       if (this.state.logUpdated) { this.hint(() => '上次同步  ' + this.logTime(this.state.logUpdated)) }
     } else {
-      this.hint('在 /home/yingri 保存设备型号、随机编号和文件指纹。重装后可接续，不含照片和文件名。')
+      this.hint('在 /home/yingri 保存机型、随机编号和文件指纹。系统在卸载后保留接续编号，重装后登录原账号可自动找回。')
     }
     if (this.state.logBusy) {
       LoadingProgress().width(28).height(28).color($r('app.color.brand_accent'))
     } else {
       if (this.state.logMessage) { this.hint(() => this.state.logMessage) }
-      if (this.free()) {
+      if (this.state.bindingWarning) {
+        Text(this.state.bindingWarning).fontSize(13).lineHeight(20).width('100%').fontColor($r('app.color.warn_text'))
+      }
+      if (this.state.logWaiting) {
+        if (this.confirmUnlink) {
+          this.hint('仅清除本机接续编号。群晖记录会保留，未找回前备份可能会重新上传已删除的照片。')
+          this.secondary(() => '确认取消自动接续', () => {
+            this.confirmUnlink = false
+            this.queue?.manageLog('abandon')
+          })
+          this.secondary(() => '返回', () => { this.confirmUnlink = false })
+        } else {
+          this.primary(() => this.state.logPaused ? '接续并继续保存记录' : '重试接续', () => this.queue?.manageLog('resume'))
+          this.secondary(() => '取消自动接续', () => { this.confirmUnlink = true })
+        }
+      } else if (this.free()) {
         if (this.state.logName) {
           if (this.state.logEnabled) {
             this.secondary(() => '立即同步记录', () => this.queue?.manageLog('save'))
@@ -527,7 +546,7 @@ export struct BackupPane {
       Row() {
         Text('仅 Wi-Fi').fontColor($r('app.color.text_primary')).fontSize(16).fontWeight(FontWeight.Medium).layoutWeight(1)
         Toggle({type: ToggleType.Switch, isOn: this.state.wifi}).selectedColor($r('app.color.brand_accent'))
-          .enabled(this.free() || this.state.phase === 'paused').onChange((v: boolean) => this.queue?.setWifi(v))
+          .enabled(this.free() || (this.state.logWaiting && !this.state.logBusy) || this.state.phase === 'paused').onChange((v: boolean) => this.queue?.setWifi(v))
       }.width('100%')
       if (this.state.wifi) { this.hint('开始每个文件前先检查 Wi-Fi。') }
       else { this.hint('允许使用移动数据，视频可能消耗较多流量。') }

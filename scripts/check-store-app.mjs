@@ -66,8 +66,8 @@ try {
   for(const name of [...names(file), ...names(hap)]) {
     assert(!/\.(p7b|p12|key|cer|pem|csr|map)$|(^|\/)\.env(\.|$)/i.test(name),'包中含有需复查的文件 '+name)
   }
-  // Inspect the packaged HAP, not a possibly stale module output. No --album
-  // option: the first store candidate only accepts the two network permissions.
+  // Inspect the packaged picker HAP. It allows the two network permissions
+  // and the system permission for retaining the recovery identifier.
   execFileSync(process.execPath,['scripts/check-hap.mjs',hap],{cwd:root,stdio:'inherit'})
   console.log('通过 .app 结构、发布模式和手选版权限检查。未验证发行签名。')
 } finally {

@@ -47,12 +47,13 @@ class Remote {
   async legacyDigest() {return 'b'.repeat(32)}
 }
 
-async function setup(t,remote,legacy) {
+async function setup(t,remote,legacy,binding) {
   const catalog = new BackupCatalog(new Sql())
   const cfg = await catalog.start('owner',new BackupConfig())
   t.after(()=>catalog.close())
   if (legacy) legacy(catalog)
-  const recovery = new Recovery(catalog,remote)
+  const recovery = new Recovery(catalog,remote,binding)
+  await recovery.loadBinding()
   const state = {asset:asset(1),files:[file(1)],network:[],opens:0,wifi:true}
   const port = {
     recovery, history:catalog,
@@ -290,4 +291,163 @@ test('migrate complete ordinary checksums and negative history, never use a stil
   assert.equal(await recovery.match(hex(42),[file(5)],false,active),true)
   assert.equal(await recovery.match(hex(43),[file(5),file(6)],true,active),false)
   assert.equal(catalog.hasPrint(hex(5)),true)
+})
+
+class Binding {
+  writes=0
+  async read() {return this.saved}
+  async write(value) {this.writes++;this.saved={...value}}
+  async clear() {this.saved=undefined}
+}
+
+async function idle(state) {
+  for (let i=0;i<100 && state.last.logBusy;i++) await new Promise(r=>setImmediate(r))
+  assert.equal(state.last.logBusy,false)
+}
+
+test('foreground reconnect uses only the retained device, honors Wi-Fi and resumes without enabling album backup',async t=>{
+  const remote=new Remote(),binding=new Binding()
+  const first=await setup(t,remote,undefined,binding)
+  first.q.foreground(true)
+  await selectAndRun(first.q)
+  assert.equal(binding.writes,0)
+  assert.deepEqual(remote.calls,[])
+  await first.q.manageLog('enable')
+  assert.deepEqual(binding.saved,{id,enabled:true,synced:true})
+  assert.deepEqual(remote.calls,['put'])
+  first.q.close()
+  const {q,state,catalog}=await setup(t,remote,undefined,binding)
+  assert.equal(state.last.logWaiting,true)
+  state.wifi=false
+  q.foreground(true)
+  await q.pick()
+  assert.equal(state.last.phase,'idle')
+  assert.match(state.last.logMessage,/Wi-Fi/)
+  assert.deepEqual(remote.calls,['put'])
+  state.wifi=true
+  q.foreground(false)
+  q.check()
+  assert.deepEqual(remote.calls,['put'])
+  q.foreground(true)
+  q.check()
+  await idle(state)
+  assert.deepEqual(remote.calls,['put','parts','read'])
+  assert.equal(state.last.logWaiting,false)
+  assert.equal(state.last.automatic,false)
+  assert.equal(catalog.deviceLog().id,id)
+  assert.equal(state.last.logCount,1)
+  await selectAndRun(q)
+  assert.equal(state.opens,0)
+  assert.equal(state.last.skipped,1)
+  assert.equal(state.last.historyCount,0)
+  state.asset=asset(2)
+  await selectAndRun(q)
+  assert.deepEqual(state.network,[])
+  q.foreground(true)
+  assert.deepEqual(remote.calls,['put','parts','read','put'])
+  assert.equal(binding.writes,2,'the binding stays local across ordinary batches')
+})
+
+test('a paused binding stays offline until the user explicitly resumes',async t=>{
+  const remote=new Remote(),binding=new Binding()
+  const first=await setup(t,remote,undefined,binding)
+  await first.q.manageLog('enable')
+  await selectAndRun(first.q)
+  await first.q.manageLog('disable')
+  assert.deepEqual(binding.saved,{id,enabled:false,synced:true})
+  const next=await setup(t,remote,undefined,binding)
+  next.q.foreground(true)
+  assert.equal(next.state.last.logPaused,true)
+  assert.deepEqual(remote.calls,['put'])
+  await next.q.manageLog('resume')
+  assert.equal(next.state.last.logEnabled,true)
+  assert.equal(binding.saved.enabled,true)
+  assert.deepEqual(remote.calls,['put','parts','read'])
+})
+
+test('a new installation retains an unused identifier but will not silently adopt an empty previously synced log',async t=>{
+  const remote=new Remote(),binding=new Binding()
+  binding.saved={id,enabled:true,synced:false}
+  const fresh=await setup(t,remote,undefined,binding)
+  fresh.q.foreground(true)
+  await idle(fresh.state)
+  assert.equal(fresh.catalog.deviceLog().id,id)
+  assert.equal(fresh.state.last.logWaiting,false)
+  assert.deepEqual(remote.calls,['parts'])
+  binding.saved.synced=true
+  const lost=await setup(t,remote,undefined,binding)
+  lost.q.foreground(true)
+  await idle(lost.state)
+  assert.equal(lost.state.last.logWaiting,true)
+  assert.equal(lost.catalog.deviceLog().id,'')
+  assert.match(lost.state.last.logMessage,/接续未完成/)
+  await lost.q.manageLog('enable')
+  await lost.q.pick()
+  lost.q.check()
+  assert.equal(lost.state.last.phase,'idle')
+  assert.deepEqual(remote.calls,['parts','parts'],'no polling or implicit reset')
+  await lost.q.manageLog('abandon')
+  assert.equal(lost.state.last.logWaiting,false)
+  assert.equal(binding.saved,undefined)
+  await lost.q.manageLog('list')
+  assert.equal(lost.state.last.devices.length,2)
+})
+
+test('interruption, retry, invalid content and logout cannot publish partial restored state',async t=>{
+  const remote=new Remote(),binding=new Binding()
+  binding.saved={id,enabled:true,synced:true}
+  const bytes=encodePrints(id,[{revision:hex(1),content:hex(7)}])
+  remote.chunks.set(part(0),bytes)
+  remote.chunks.set(part(1),bytes.slice(0,-1))
+  const {q,state,catalog}=await setup(t,remote,undefined,binding)
+  q.foreground(true)
+  await idle(state)
+  assert.equal(state.last.logWaiting,true)
+  assert.equal(catalog.hasPrint(hex(7)),false)
+  remote.chunks.set(part(1),bytes)
+  const read=remote.read.bind(remote)
+  remote.read=async(...args)=>{ q.foreground(false);return read(...args) }
+  await q.manageLog('resume')
+  assert.equal(catalog.hasPrint(hex(7)),false)
+  remote.read=read
+  q.foreground(true)
+  await idle(state)
+  assert.equal(catalog.hasPrint(hex(7)),true)
+  assert.equal(state.last.logWaiting,false)
+  const next=await setup(t,remote,undefined,binding)
+  remote.read=async(...args)=>{next.q.close();return read(...args)}
+  await next.q.manageLog('resume')
+  assert.equal(next.catalog.deviceLog().id,'')
+  assert.equal(next.catalog.hasPrint(hex(7)),false)
+  assert.equal(binding.writes,0)
+})
+
+test('upgrading an existing log stores its original ID once and never reads File Station',async t=>{
+  const remote=new Remote(),binding=new Binding()
+  const old=await setup(t,remote)
+  await old.q.manageLog('enable')
+  await selectAndRun(old.q)
+  const upgraded=new Recovery(old.catalog,remote,binding)
+  await upgraded.loadBinding()
+  assert.deepEqual(binding.saved,{id,enabled:true,synced:true})
+  await upgraded.loadBinding()
+  assert.equal(binding.writes,1)
+  assert.equal(upgraded.waiting,undefined)
+  assert.deepEqual(remote.calls,['put'])
+})
+
+test('system storage failures still allow the established manual recovery path and leave photo status intact',async t=>{
+  const remote=new Remote(),binding=new Binding()
+  binding.read=async()=>{throw Error('locked')}
+  binding.write=async()=>{throw Error('unavailable')}
+  remote.chunks.set(part(0),encodePrints(id,[{revision:hex(1),content:hex(7)}]))
+  const {q,state}=await setup(t,remote,undefined,binding)
+  assert.match(state.last.bindingWarning,/手动找回/)
+  await q.manageLog('list')
+  await q.manageLog('restore',id)
+  assert.equal(state.last.logCount,1)
+  assert.match(state.last.bindingWarning,/系统未保存/)
+  await selectAndRun(q)
+  assert.equal(state.last.skipped,1)
+  assert.deepEqual(state.network,[])
 })

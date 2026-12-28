@@ -2,6 +2,7 @@ import { relationalStore } from '@kit.ArkData'
 import { common } from '@kit.AbilityKit'
 import { fileIo as fs } from '@kit.CoreFileKit'
 import { BackupCatalog } from './Catalog'
+import { clearDeviceBinding } from './DeviceBinding'
 import type { SqlArg, CatalogSql } from './Catalog'
 import { BackupConfig } from './Queue'
 import { discard } from './Media'
@@ -72,7 +73,11 @@ export function closeCatalog(catalog: BackupCatalog): void {
 
 export function forgetBackup(ctx: common.UIAbilityContext): Promise<void> {
   discardLegacy(ctx.filesDir)
-  const removing = closing.then(() => relationalStore.deleteRdbStore(ctx, name))
+  const removing = closing.then(async (): Promise<void> => {
+    // Explicit logout forgets this device's link even if local RDB cleanup fails.
+    try { await clearDeviceBinding() }
+    finally { await relationalStore.deleteRdbStore(ctx, name) }
+  })
   closing = removing.catch(() => { recordDiag('Backup', 'store.reset', 'failed') })
   return removing
 }
@@ -93,7 +98,9 @@ export async function openBackup(ctx: common.UIAbilityContext, owner: string): P
     let next: (() => string | undefined) | undefined = undefined
     // A committed database is authoritative even if the process exited
     // between the migration commit and deleting the legacy files.
-    if (!catalog.previousOwner()) {
+    const previous = catalog.previousOwner()
+    if (previous && previous !== owner) await clearDeviceBinding()
+    if (!previous) {
       const config = ctx.filesDir + '/mobile-backup.json'
       if (fs.accessSync(config)) prior = JSON.parse(fs.readTextSync(config)) as BackupConfig
       const history = ctx.filesDir + '/mobile-history.jsonl'

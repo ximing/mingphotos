@@ -55,7 +55,7 @@ export class PersonalRecords implements RecordFiles {
     return 'yr-' + model + '-' + util.generateRandomUUID().replace(/-/g, '').toLowerCase()
   }
 
-  private async list(path: string, active: () => boolean): Promise<LogItem[]> {
+  private async list(path: string, active: () => boolean, allowEmpty: boolean = false): Promise<LogItem[]> {
     const result: LogItem[] = []
     const seen = new Set<string>()
     let total = -1
@@ -67,7 +67,7 @@ export class PersonalRecords implements RecordFiles {
         additional: '["time","size"]'
       }))
       if (!reply.success) {
-        if (path === recordRoot && !result.length && reply.error?.code === 408) return []
+        if ((path === recordRoot || allowEmpty) && !result.length && reply.error?.code === 408) return []
         throw new Error(explain(reply.error?.code ?? 0, false))
       }
       const page = reply.data as LogPage
@@ -98,9 +98,9 @@ export class PersonalRecords implements RecordFiles {
     return devices.sort((a: SavedDevice, b: SavedDevice) => b.updated - a.updated)
   }
 
-  async parts(id: string, active: () => boolean): Promise<string[]> {
+  async parts(id: string, active: () => boolean, allowEmpty: boolean = false): Promise<string[]> {
     const names: string[] = []
-    for (const item of await this.list(folder(id), active)) {
+    for (const item of await this.list(folder(id), active, allowEmpty)) {
       if (!/^yr[0-9]+-/.test(item.name)) continue
       if (item.isdir !== false || !validPart(item.name) || (item.additional?.size ?? 0) > maxRecordBytes) {
         throw new Error('发现不完整的群晖记录')
