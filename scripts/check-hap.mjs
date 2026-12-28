@@ -8,7 +8,30 @@ const entry=name=>execFileSync('unzip',['-p',file,name],{maxBuffer:6*1024*1024})
 const descriptor=JSON.parse(entry('module.json'))
 assert.equal(descriptor.app.bundleName,'plus.aimo.zhencang')
 assert.equal(descriptor.app.label,'$string:app_name')
-assert.equal(descriptor.module.abilities.find(a=>a.name==='EntryAbility').label, descriptor.app.label)
+const home=descriptor.module.abilities.find(a=>a.name==='EntryAbility')
+assert.equal(home.label,descriptor.app.label)
+assert.equal(descriptor.app.icon,'$media:launcher_icon')
+assert.equal(home.icon,descriptor.app.icon)
+assert.equal(home.startWindowIcon,'$media:logo')
+const media='resources/base/media/'
+const layers=JSON.parse(entry(media+'launcher_icon.json'))['layered-image']
+// Resource compilation may replace media names with numeric IDs.
+assert.match(layers.foreground,/^\$media:(?:logo_foreground|[1-9]\d*)$/)
+assert.match(layers.background,/^\$media:(?:logo_background|[1-9]\d*)$/)
+assert.notEqual(layers.background,layers.foreground)
+// DevEco may downsample and re-encode PNGs when packaging.
+for(const name of ['logo','logo_background','logo_foreground']) {
+  const path=media+name+'.png'
+  const source=readFileSync('AppScope/'+path)
+  assert.equal(source.readUInt32BE(16),1024,path)
+  assert.equal(source[25],name==='logo_foreground'?6:2,path)
+  for(const png of [source,entry(path)]) {
+    assert.equal(png.subarray(0,8).toString('hex'),'89504e470d0a1a0a',path)
+    const width=png.readUInt32BE(16)
+    assert.equal(width,png.readUInt32BE(20),path)
+    assert.ok(width>=216,path)
+  }
+}
 assert.ok(entry('resources.index').includes(Buffer.from('帧藏')),'安装包缺少帧藏应用名')
 assert.deepEqual([...descriptor.module.deviceTypes].sort(), ['phone','tablet'])
 assert.equal(descriptor.app.minAPIVersion, 60000020)
@@ -17,7 +40,7 @@ if(process.argv.includes('--album'))permissions.push('ohos.permission.READ_IMAGE
 assert.deepEqual(descriptor.module.requestPermissions.map(p=>p.name).sort(),permissions.sort())
 assert.equal(descriptor.app.versionName,'0.3.0')
 assert.equal(descriptor.app.versionCode,10009)
-assert.equal(descriptor.module.abilities.find(a=>a.name==='EntryAbility').orientation, 'auto_rotation_restricted')
+assert.equal(home.orientation, 'auto_rotation_restricted')
 assert.equal(descriptor.module.extensionAbilities[0].type,'form')
 for(const abc of ['ets/modules.abc','ets/widgets.abc'])assert(entry(abc).length>500)
 const forms=JSON.parse(entry('resources/base/profile/form_config.json')).forms
@@ -32,4 +55,4 @@ for (const name of ['sun.mp4','tide.mp4',...Array.from({length:6},(_,i)=>'scene'
   const path='resources/rawfile/'+name
   assert.deepEqual(entry(path),readFileSync('entry/src/main/'+path))
 }
-console.log('Verified '+descriptor.app.bundleName+' '+descriptor.app.versionName+' including widget, 8 demo assets and scoped backup permissions')
+console.log('Verified '+descriptor.app.bundleName+' '+descriptor.app.versionName+' including layered icon, widget, 8 demo assets and scoped backup permissions')

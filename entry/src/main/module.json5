@@ -21,7 +21,7 @@
         "name": "EntryAbility",
         "srcEntry": "./ets/entryability/EntryAbility.ets",
         "description": "$string:entry_desc",
-        "icon": "$media:logo",
+        "icon": "$media:launcher_icon",
         "label": "$string:app_name",
         "startWindowIcon": "$media:logo",
         "startWindowBackground": "$color:window",
