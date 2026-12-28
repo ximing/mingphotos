@@ -6,7 +6,10 @@ checkOriginals()
 const file=process.argv.slice(2).find(s=>!s.startsWith('--')) ?? 'entry/build/default/outputs/default/entry-default-unsigned.hap'
 const entry=name=>execFileSync('unzip',['-p',file,name],{maxBuffer:6*1024*1024})
 const descriptor=JSON.parse(entry('module.json'))
-assert.equal(descriptor.app.bundleName,'plus.aimo.mingphotos')
+assert.equal(descriptor.app.bundleName,'plus.aimo.zhencang')
+assert.equal(descriptor.app.label,'$string:app_name')
+assert.equal(descriptor.module.abilities.find(a=>a.name==='EntryAbility').label, descriptor.app.label)
+assert.ok(entry('resources.index').includes(Buffer.from('帧藏')),'安装包缺少帧藏应用名')
 assert.deepEqual([...descriptor.module.deviceTypes].sort(), ['phone','tablet'])
 assert.equal(descriptor.app.minAPIVersion, 60000020)
 const permissions=['ohos.permission.GET_NETWORK_INFO','ohos.permission.INTERNET','ohos.permission.STORE_PERSISTENT_DATA']

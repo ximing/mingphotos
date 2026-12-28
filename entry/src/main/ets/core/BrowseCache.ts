@@ -1,3 +1,9 @@
+import type { Frame } from './Library'
+
+export function previewKey(f: Frame, size: string): string {
+  return f.sharedAlbum + ':' + f.key() + ':' + f.unitId + ':' + f.cache + ':' + size
+}
+
 // Metadata stays in the current authenticated session. Share an in-flight
 // read as well, so navigating away and back cannot launch a second copy.
 class MemoEntry<T> {

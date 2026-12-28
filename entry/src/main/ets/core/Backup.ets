@@ -176,7 +176,7 @@ class Practice implements BackupPort {
       await new Promise<void>((resolve: () => void) => { setTimeout(resolve, 260) })
       progress(i)
     }
-    if (verified) verified('/home/Photos/MobileBackup/映日/2026/01/' + f.name)
+    if (verified) verified('/home/Photos/MobileBackup/帧藏/2026/01/' + f.name)
     return f.hash === 'three'
   }
 }

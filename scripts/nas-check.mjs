@@ -8,9 +8,9 @@ import { endpoint, localIp, Photos, form, isImage, companion, checkedRange } fro
 import { BackupConfig, BackupQueue } from '../entry/src/main/ets/core/Queue.ts'
 import { backupFolder, storeOriginal } from '../entry/src/main/ets/core/Upload.ts'
 import { browse } from '../entry/src/main/ets/core/Discovery.ts'
-import { memories } from '../entry/src/main/ets/core/Memories.ts'
+import { yearsAgo } from '../entry/src/main/ets/core/Memories.ts'
 
-const user = 'mingphotos_test'
+const user = 'zhencang_test'
 // Preserve the first NAS acceptance date across reruns, even if Photos has not
 // indexed a prior upload yet. Upload.ts derives the destination from this date.
 const sampleDay = new Date(2026, 11, 26, 12)
@@ -48,10 +48,10 @@ export function samples(day = sampleDay) {
   const year = day.getFullYear(), month = day.getMonth(), date = day.getDate()
   const previous = year - (month === 1 && date === 29 ? 4 : 1)
   const noon = y => new Date(y, month, date, 12).getTime() / 1000
-  const still = fixture('scene2.jpg', 'MPQA_history.jpg', '5449682a7094cdc95bc0e1292d2d1bb378f695b9ab78a80dafdbdd9b74fbbb4f')
-  const cover = fixture('scene3.jpg', 'MPQA_motion.jpg', 'f022f36df7fc27bb273c1116a201b1f9bfb5b11b33d63e4192a5621b52d3ebeb')
-  const clip = fixture('tide.mp4', 'MPQA_motion.mp4', '3f9361e3b4272837ce83a6d437f3eeec64f2b3afb62b3259b762956230c26ce7')
-  const movie = fixture('sun.mp4', 'DJI_MPQA_sample.mp4', 'adf5a09ea0fa70b9ae0c772e534ea96f1869f71c661ba48f13bf144808dc6f2b')
+  const still = fixture('scene2.jpg', 'ZCQA_history.jpg', '5449682a7094cdc95bc0e1292d2d1bb378f695b9ab78a80dafdbdd9b74fbbb4f')
+  const cover = fixture('scene3.jpg', 'ZCQA_motion.jpg', 'f022f36df7fc27bb273c1116a201b1f9bfb5b11b33d63e4192a5621b52d3ebeb')
+  const clip = fixture('tide.mp4', 'ZCQA_motion.mp4', '3f9361e3b4272837ce83a6d437f3eeec64f2b3afb62b3259b762956230c26ce7')
+  const movie = fixture('sun.mp4', 'DJI_ZCQA_sample.mp4', 'adf5a09ea0fa70b9ae0c772e534ea96f1869f71c661ba48f13bf144808dc6f2b')
   const suffix = cover.hash.slice(0, 12) + clip.hash.slice(0, 12)
   const groups = [[still], [cover, clip], [movie]]
   const refs = groups.map((files, i) => ({
@@ -138,7 +138,7 @@ export function transport(address, ip, report = console.log) {
       return reply
     },
     async upload(headers, fields, file) {
-      const boundary = '----MPQA' + randomUUID()
+      const boundary = '----ZCQA' + randomUUID()
       const parts = Object.entries(fields).map(([key,value]) =>
         '--' + boundary + '\r\nContent-Disposition: form-data; name="' + key + '"\r\n\r\n' + value + '\r\n')
       parts.push('--' + boundary + '\r\nContent-Disposition: form-data; name="file"; filename="' +
@@ -265,7 +265,7 @@ export async function runCheck(wire, password, otp = '', report = console.log, t
     stage = '动态照片配对'
     check(motion.kind === 'live' || paired?.name === files[2].target, '未识别为动态照片或未匹配到样本短片，请检查索引')
     report(motion.kind === 'live' ? '群晖识别为动态照片。' : '匹配到同名短片。')
-    const matchesHistory = day => memories(frames, [], false, day).history.some(f=>f.id===still.id)
+    const matchesHistory = day => yearsAgo(still.stamp, day) > 0
     report(matchesHistory(sampleDay) ?
       '按模拟日期 2026-12-26，往年同日的样本已匹配。' : '群晖未按模拟拍摄日期索引，历史回忆需另测。')
     report(matchesHistory(today) ? '真实当天也命中历史样本。' : '真实当天未命中历史样本，复测会保留原拍摄日期。')

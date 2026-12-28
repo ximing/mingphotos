@@ -396,7 +396,7 @@ export struct Viewer {
   option(label: string, action: () => void) {
     Button(label === 'auto' ? (this.auto ? '连续播放已开' : '连续播放') :
       label === 'full' ? (this.full ? '查看预览' : '查看原图') :
-      label === 'pick' ? (this.chosen() ? '已加入桌面精选' : '加入桌面精选') : label)
+      label === 'pick' ? (this.chosen() ? '已加入精选' : '加入精选') : label)
       .fontColor(this.highlight(label) ? $r('app.color.brand_on_accent') : $r('app.color.brand_text')).fontSize(13)
       .backgroundColor(this.highlight(label) ? $r('app.color.brand_accent') : $r('app.color.bg_chip')).height(38).onClick(action)
   }
@@ -416,8 +416,8 @@ export struct Viewer {
         }.layoutWeight(1)
         this.round($r('sys.symbol.info_circle'), '查看详情', () => { this.details = !this.details })
         if (!this.current().video()) {
-          if (this.chosen()) { this.round($r('sys.symbol.heart_fill'), '移出桌面精选', () => this.onToggle(this.current()), true) }
-          else { this.round($r('sys.symbol.heart'), '加入桌面精选', () => this.onToggle(this.current())) }
+          if (this.chosen()) { this.round($r('sys.symbol.heart_fill'), '移出精选', () => this.onToggle(this.current()), true) }
+          else { this.round($r('sys.symbol.heart'), '加入精选', () => this.onToggle(this.current())) }
         }
       }.padding({ left: 12, right: this.hinge.left ? this.screenWidth - this.hinge.left + 12 : 12 })
         .height(this.screenHeight < 480 ? 48 : 62).width('100%')

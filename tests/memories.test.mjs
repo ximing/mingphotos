@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import os from 'node:os'
 import { Frame, sampleFrames } from '../entry/src/main/ets/core/Library.ts'
-import { calendarDay, cardQueue, memories, yearsAgo, canAddPair } from '../entry/src/main/ets/core/Memories.ts'
+import { calendarDay, momentQueue, moments, yearsAgo, desktopCandidates } from '../entry/src/main/ets/core/Memories.ts'
 
 const stamp = (y, m, d, h = 23) => Date.UTC(y, m - 1, d, h, 58) / 1000
 const now = new Date(2026, 11, 26, 0, 10)
@@ -23,62 +23,59 @@ test('anniversaries use the Photos wall clock, ignore today and never invent a l
   assert.equal(calendarDay(new Date(2026, 2, 9)) - calendarDay(new Date(2026, 2, 8)), 1)
 })
 
-test('today and history deduplicate by space, validate date hits, interleave years and retain motion', () => {
-  const recent = frame(1, stamp(2026, 12, 26), {kind: 'live'})
-  const a = frame(2, stamp(2025, 12, 26)), b = frame(3, stamp(2025, 12, 26))
-  const c = frame(4, stamp(2023, 12, 26), {kind:'video'})
-  const other = frame(1, stamp(2021, 12, 26), {team: true})
-  const wrongDay = frame(5, stamp(2019, 12, 22))
-  const result = memories([recent, a, other], [a, b, c, wrongDay, other], false, now)
-  assert.deepEqual(result.today, [recent])
-  assert.deepEqual(new Set(result.history), new Set([a, b, c]))
-  assert.equal(result.history.length, 3)
-  assert.ok(result.history.slice(0, 2).includes(c))
-  assert.deepEqual(memories([recent, other], [], true, now).history, [other])
-  const demo = memories(sampleFrames(now), sampleFrames(now), false, now)
-  assert.equal(demo.today.length, 2)
-  assert.equal(demo.history.length, 3)
+test('moments prefer anniversaries, skip bursts, recently shown IDs and non-personal images', () => {
+  const recent = frame(1, stamp(2026, 12, 26), {kind:'live'})
+  const same = frame(2, recent.stamp), other = frame(3, stamp(2026, 10, 1))
+  const past = frame(4, stamp(2025, 12, 26)), old = frame(5, stamp(2024, 7, 9))
+  const rows = [recent,same,other,old,past,old,frame(6,past.stamp,{team:true}),frame(7,past.stamp,{kind:'video'}),
+    frame(8,past.stamp,{portrait:true}),frame(9,past.stamp,{sharedAlbum:1}),frame(10,0),...sampleFrames(now)]
+  const selected = desktopCandidates(rows,now,[{key:old.key()}])
+  assert.equal(selected[0],past)
+  assert.ok(selected.slice(1,3).includes(other))
+  assert.equal(selected.at(-1),old)
+  assert.deepEqual(new Set(selected),new Set([past,recent,same,other,old]))
+  assert.deepEqual(desktopCandidates(sampleFrames(now),now,[]),[])
+  assert.equal(moments(sampleFrames(now),false,now).length,5)
+  assert.deepEqual(moments(rows,true,now),[rows[6]])
 })
 
-test('pair action only adds two new, distinct, visible photos within the selection limit', () => {
-  const [video, a, live, b] = sampleFrames(now)
-  assert.ok(canAddPair(a, live, []))
-  assert.ok(canAddPair(live, b, []))
-  assert.ok(!canAddPair(a, undefined, []))
-  assert.ok(!canAddPair(a, a, []))
-  assert.ok(!canAddPair(a, b, [{key: b.key()}]))
-  assert.ok(!canAddPair(video, b, []))
-  assert.ok(!canAddPair(a, b, Array(23).fill({key:'other'})))
-})
-
-test('recommendations rotate on calendar days. A history card never falls back to another date', () => {
-  const p = {stamp:stamp(2023, 12, 26)}, q = {stamp:stamp(2022, 10, 2)}
-  const r = {stamp:stamp(2026, 12, 26)}
-  const choices = [q, r, p]
-  assert.deepEqual(cardQueue(choices, now, true), [p])
-  assert.equal(cardQueue(choices, now, false)[0], p)
-  const tomorrow = new Date(2026, 11, 27)
-  assert.deepEqual(cardQueue(choices, tomorrow, true), [])
-  const a = cardQueue(choices, tomorrow, false), b = cardQueue(choices, new Date(2026, 11, 28), false)
-  assert.notEqual(a[0], b[0])
-  assert.deepEqual(new Set(a), new Set(choices))
-  assert.deepEqual(choices, [q, r, p])
-  assert.deepEqual(cardQueue([], now, false), [])
+test('a new calendar day changes the group entirely when ten cached photos are available', () => {
+  const cache=Array.from({length:10},(_,id)=>({key:'p'+id,stamp:stamp(2026,10,1)}))
+  const first=momentQueue(cache,now).slice(0,5)
+  assert.deepEqual(first,momentQueue(cache,now).slice(0,5))
+  assert.equal(new Set(first.concat(momentQueue(cache,new Date(2026,11,27)).slice(0,5))).size,10)
+  cache[1].stamp=stamp(2022,12,26)
+  assert.equal(momentQueue(cache,now)[0],cache[1])
 })
 
 // Exercise the actual form lifecycle and persistent app/card handoff. Only
 // platform boundaries are substituted. The fixture never logs in to a NAS.
 const sent = new Map()
+const locks = new Set()
+let nas
 const io = {
-  accessSync: fs.existsSync, mkdirSync: fs.mkdirSync, listFileSync: fs.readdirSync,
+  copyFile: async (from,to)=>fs.copyFileSync(from,to),
+  accessSync: fs.existsSync, statSync: fs.statSync, mkdirSync: fs.mkdirSync, listFileSync: fs.readdirSync,
   unlinkSync: fs.unlinkSync, renameSync: fs.renameSync, readTextSync: p => fs.readFileSync(p, 'utf8'),
-  OpenMode: {READ_ONLY: fs.constants.O_RDONLY},
-  openSync: (p, flags) => ({fd:fs.openSync(p, flags)}), closeSync: file => fs.closeSync(file.fd)
+  OpenMode: {READ_ONLY: fs.constants.O_RDONLY, CREATE:fs.constants.O_CREAT, READ_WRITE:fs.constants.O_RDWR},
+  openSync: (p, flags) => {
+    let acquired=false
+    return {fd:fs.openSync(p, flags),tryLock(){
+      if (locks.has(p)) throw Error('busy')
+      locks.add(p);acquired=true
+    },unlock(){ if(acquired)locks.delete(p) }}
+  }, closeSync: file => fs.closeSync(file.fd)
 }
-globalThis.mingMemoryKit = {
+globalThis.zhencangMemoryKit = {
   fileIo: io,
+  readLogin:async()=>nas?.login,
+  Wire:class {
+    post(url,headers,body){return nas.post(new URLSearchParams(body))}
+    bytes(url){return nas.bytes(new URL(url).searchParams)}
+    close(){nas.closed++}
+  },
   FormExtensionAbility: class {},
-  formInfo: {FormParam:{IDENTITY_KEY:'id', NAME_KEY:'name', TEMPORARY_KEY:'temp'}},
+  formInfo: {FormLocation:{DESKTOP:0},FormParam:{IDENTITY_KEY:'id', NAME_KEY:'name', TEMPORARY_KEY:'temp',FORM_LOCATION_KEY:'location'}},
   formBindingData: {createFormBindingData: payload => payload},
   formProvider: {
     updateForm: async (id, payload) => sent.set(id, payload),
@@ -91,16 +88,16 @@ globalThis.mingMemoryKit = {
 }
 registerHooks({
   resolve(spec, ctx, next) {
-    if (spec.startsWith('@kit.') || spec === '../core/Media') return {url:'mock:memory', shortCircuit:true}
+    if (spec.startsWith('@kit.') || ['../core/Media','../core/VaultStore','../core/Wire'].includes(spec)) return {url:'mock:memory', shortCircuit:true}
     if (spec.startsWith('.') && !path.extname(spec)) {
-      const ext = spec === './Picks' ? '.ets' : '.ts'
+      const ext = ['./Picks','./Recommendations','./CardSource'].includes(spec) ? '.ets' : '.ts'
       return {url:new URL(spec+ext, ctx.parentURL).href, shortCircuit:true}
     }
     return next(spec, ctx)
   },
   load(url, ctx, next) {
     if (url === 'mock:memory') return {format:'module', shortCircuit:true, source:
-      'export const { fileIo, FormExtensionAbility, formInfo, formBindingData, formProvider, saveFile, discard, saveFileAsync, discardAsync } = globalThis.mingMemoryKit; export const Library = {}, Want = {}'}
+      'export const { fileIo, readLogin, Wire, FormExtensionAbility, formInfo, formBindingData, formProvider, saveFile, discard, saveFileAsync, discardAsync } = globalThis.zhencangMemoryKit; export const Library = {}, Want = {}'}
     if (url.endsWith('.ets')) return {format:'module', shortCircuit:true,
       source:stripTypeScriptTypes(fs.readFileSync(new URL(url), 'utf8'))}
     return next(url, ctx)
@@ -113,12 +110,13 @@ const jpeg = fs.readFileSync(new URL('../entry/src/main/resources/rawfile/scene2
 const media = {data: async () => jpeg}
 const setup = t => {
   sent.clear()
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ming-widgets-'))
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zhencang-widgets-'))
   t.after(() => fs.rmSync(root, {recursive:true, force:true}))
   const book = new Picks(root)
   book.enter('account-one')
   const form = new Form()
-  form.context = {filesDir:root}
+  form.context = {filesDir:root,cacheDir:root}
+  t.after(()=>form.onStop())
   const date = new Date()
   const today = stamp(date.getFullYear(), date.getMonth()+1, date.getDate())
   // 28 calendar years handles a test run on a leap day as well.
@@ -126,48 +124,32 @@ const setup = t => {
   return {root, book, form, today, past}
 }
 
-test('two widgets receive independent payloads, cycling, persisted cursor, removal and logout', async t => {
-  const {root, book, form, today, past} = setup(t)
-  const add = (id, name) => form.onAddForm({parameters:{id, name}})
-  assert.equal(add('30','MemoryCard').photo, '')
-  assert.equal(add('31','HistoryCard').photo, '')
-  await book.toggle(frame(1, today), media)
-  assert.equal(sent.get('30').pick, 'p1')
-  assert.equal(sent.get('31').title, '历史上的今天')
-  assert.equal(sent.get('31').photo, '')
-  await book.toggle(frame(2, past), media)
-  assert.equal(sent.get('30').pick, 'p2')
-  assert.equal(sent.get('30').canSkip, 'yes')
-  assert.equal(sent.get('31').pick, 'p2')
-  assert.equal(sent.get('31').title, '28 年前的今天')
-  assert.equal(sent.get('31').canSkip, '')
-  form.onFormEvent('30','{')
-  form.onFormEvent('30','{"action":"other","current":"p2"}')
-  assert.equal(sent.get('30').pick, 'p2')
-  form.onFormEvent('30','{"action":"next","current":"p2"}')
-  assert.equal(sent.get('30').pick, 'p1')
-  assert.equal(sent.get('31').pick, 'p2')
+test('two widgets receive independent payloads, removal and logout', async t => {
+  const {root,book,form,today,past}=setup(t)
+  assert.equal(form.onAddForm({parameters:{id:'30',name:'MemoryCard'}}).title,'精彩时刻')
+  assert.equal(form.onAddForm({parameters:{id:'31',name:'HistoryCard'}}).title,'精选')
+  await book.toggle(frame(1,today),media)
+  assert.equal(sent.get('31').pick,'p1')
+  assert.equal(sent.has('30'),false)
+  await book.toggle(frame(2,past),media)
+  assert.deepEqual(JSON.parse(sent.get('31').slides).map(x=>x.pick),['p2','p1'])
   form.onUpdateForm('30')
-  assert.equal(sent.get('30').pick, 'p1')
-  const cursor = path.join(root, 'desk/card_30')
-  fs.writeFileSync(cursor, JSON.stringify({history:false, offset:1, day:calendarDay(new Date())-1}))
-  form.onUpdateForm('30')
-  assert.equal(sent.get('30').pick, 'p2')
+  assert.equal(sent.get('30').photo,'')
   form.onRemoveForm('30')
   sent.delete('30')
   book.remove('p2')
-  assert.equal(sent.get('31').photo, '')
-  assert.equal(sent.has('30'), false)
+  assert.equal(sent.get('31').pick,'p1')
+  assert.equal(sent.has('30'),false)
   book.clear()
-  assert.equal(sent.get('31').pick, '')
-  assert.equal(new Picks(root).items().length, 0)
-  assert.deepEqual(fs.readdirSync(path.join(root, 'desk')), ['card_31'])
-  assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'desk/card_31'))).history, true)
+  assert.equal(sent.get('31').pick,'curate')
+  assert.equal(new Picks(root).items().length,0)
+  assert.deepEqual(fs.readdirSync(path.join(root,'desk')),['card_31'])
+  assert.equal(JSON.parse(fs.readFileSync(path.join(root,'desk/card_31'))).manual,true)
 })
 
 test('MatePad wraps a widget click in a message envelope and changes only the originating card', async t => {
   const {book, form, today, past} = setup(t)
-  form.onAddForm({parameters:{id:'19', name:'MemoryCard'}})
+  form.onAddForm({parameters:{id:'19', name:'HistoryCard'}})
   form.onAddForm({parameters:{id:'20', name:'HistoryCard'}})
   await book.toggle(frame(1, today), media)
   await book.toggle(frame(2, past), media)
@@ -199,16 +181,16 @@ test('account switch discards pending thumbnail. Corrupt choices and unknown car
   fs.writeFileSync(choices, JSON.stringify({owner:'account-two',items:[
     {stamp:today,id:22,key:'p22',file:'../private.jpg'}
   ]}))
-  assert.equal(new Picks(root).binding().photo, '')
+  assert.equal(new Picks(root).openBinding().data.photo, '')
   form.onFormEvent('../sneak', '{"action":"next","current":"p22"}')
   form.onUpdateForm('../sneak')
   form.onFormEvent('99','{"action":"next","current":"p22"}')
   assert.equal(sent.size, 0)
 })
 
-test('old numeric widget registrations upgrade, broken previews are skipped, isolated demo cannot refresh them', async t => {
+test('legacy HistoryCard registrations upgrade to curated, broken previews are skipped, demo cannot refresh them', async t => {
   const {root, book, form, today} = setup(t)
-  fs.writeFileSync(path.join(root, 'desk/card_17'), '17')
+  fs.writeFileSync(path.join(root, 'desk/card_17'), JSON.stringify({history:true}))
   await book.toggle(frame(1, today), media)
   await book.toggle(frame(2, today), media)
   assert.equal(sent.get('17').canSkip, 'yes')
@@ -240,21 +222,386 @@ test('manager previews register only on pin and recover the right mode after an 
   const {root, book, form, today} = setup(t)
   await book.toggle(frame(102, today), media)
   const preview = id => form.onAddForm({parameters:{id, name:'HistoryCard', temp:true}})
-  assert.equal(preview('27').photo, '')
+  assert.equal(preview('27').pick, 'p102')
   form.onUpdateForm('27')
-  assert.equal(sent.get('27').title, '历史上的今天')
+  assert.equal(sent.get('27').title, '精选')
   assert.ok(!book.registered('27'))
   form.onCastToNormalForm('27')
   assert.ok(book.registered('27'))
-  assert.equal(sent.get('27').photo, '')
+  assert.equal(sent.get('27').pick, 'p102')
   preview('28')
   const next = new Form()
   next.context = {filesDir:root}
   next.onCastToNormalForm('28')
   await Promise.resolve()
   assert.ok(book.registered('28'))
-  assert.equal(sent.get('28').title, '历史上的今天')
-  assert.equal(sent.get('28').photo, '')
+  assert.equal(sent.get('28').title, '精选')
+  assert.equal(sent.get('28').pick, 'p102')
   next.onRemoveForm('28')
   assert.ok(!book.registered('28'))
+})
+
+test('a long curated carousel continues from the visible slide without network or dropped photos', async t => {
+  const {book,form,today,past}=setup(t)
+  for(let i=1;i<=24;i++)await book.toggle(frame(i,i<=2?past:today),media)
+  await assert.rejects(book.toggle(frame(25,today),media),/24/)
+  let data=form.onAddForm({parameters:{id:'32',name:'HistoryCard'}})
+  const seen=new Set()
+  for(let n=0;n<6;n++){
+    const slides=JSON.parse(data.slides)
+    assert.equal(slides.length,5)
+    assert.equal(data.more,slides.at(-1).pick)
+    assert.equal(data.pick,slides[0].pick)
+    assert.deepEqual(Object.keys(data.formImages),slides.map(s=>s.photo))
+    for(const s of slides){seen.add(s.pick);assert.equal(s.title,'精选')}
+    const last=data.more
+    form.onFormEvent('32',JSON.stringify({action:'message',params:{action:'batch',current:last}}))
+    data=sent.get('32')
+    assert.equal(data.pick,last)
+  }
+  assert.equal(seen.size,24)
+  form.onFormEvent('32',JSON.stringify({action:'next',current:'p1'}))
+  assert.equal(sent.get('32').pick,'p24')
+  book.remove('p2')
+  assert.ok(JSON.parse(sent.get('32').slides).every(s=>s.pick!=='p2'))
+  book.clear()
+  assert.equal(sent.get('32').slides,'')
+  assert.equal(sent.get('32').photo,'')
+  assert.deepEqual(sent.get('32').formImages,{})
+})
+
+test('empty, oversized and unreadable local previews cannot block other slides', async t=>{
+  const {book,form,today}=setup(t)
+  for(let i=1;i<=5;i++)await book.toggle(frame(i,today),media)
+  const all=book.items()
+  fs.truncateSync(book.pathFor(all[0]),0)
+  fs.truncateSync(book.pathFor(all[1]),1500001)
+  const open=io.openSync
+  io.openSync=(file,flags)=>{
+    if(file===book.pathFor(all[2]))throw new Error('unreadable')
+    return open(file,flags)
+  }
+  t.after(()=>{io.openSync=open})
+  const data=form.onAddForm({parameters:{id:'42',name:'HistoryCard'}})
+  assert.deepEqual(JSON.parse(data.slides).map(s=>s.pick),all.slice(3).map(p=>p.key))
+  const descriptors=Object.values(data.formImages)
+  assert.equal(descriptors.length,2)
+  form.onRemoveForm('42')
+  for(const fd of descriptors)assert.throws(()=>fs.fstatSync(fd),{code:'EBADF'})
+})
+
+test('all carousel image files close on binding and platform failures', async t=>{
+  const {book,form,today}=setup(t)
+  for(let i=1;i<=6;i++)await book.toggle(frame(i,today),media)
+  const {formBindingData,formProvider}=globalThis.zhencangMemoryKit
+  const create=formBindingData.createFormBindingData
+  const update=formProvider.updateForm
+  const open=io.openSync, close=io.closeSync
+  const live=new Set()
+  io.openSync=(file,flags)=>{const f=open(file,flags);live.add(f.fd);return f}
+  io.closeSync=f=>{live.delete(f.fd);close(f)}
+  t.after(()=>{io.openSync=open;io.closeSync=close;formBindingData.createFormBindingData=create;formProvider.updateForm=update})
+  const add=()=>form.onAddForm({parameters:{id:'22',name:'HistoryCard'}})
+  formBindingData.createFormBindingData=()=>{throw new Error('bad binding')}
+  assert.throws(add,/bad binding/)
+  assert.equal(live.size,0)
+  formBindingData.createFormBindingData=create
+  add()
+  assert.equal(live.size,5)
+  add()
+  assert.equal(live.size,5)
+  formProvider.updateForm=async()=>{throw new Error('unavailable')}
+  form.onUpdateForm('22')
+  await new Promise(resolve=>setImmediate(resolve))
+  assert.equal(live.size,0)
+  add()
+  form.onStop()
+  assert.equal(live.size,0)
+})
+
+const ready = async form => {
+  for(let i=0;i<100 && form.filling;i++)await new Promise(resolve=>setTimeout(resolve,2))
+  assert.ok(!form.filling)
+}
+function remote(t) {
+  const harness=setup(t)
+  const {book,root,today}=harness
+  const host='https://photos.example.test:5001', account='fixture'
+  const owner=JSON.stringify([host,'',account])
+  const address={host,ip:'',account,owner}
+  fs.writeFileSync(path.join(root,'address.json'),JSON.stringify(address))
+  book.enter(owner)
+  const rows=Array.from({length:18},(_,i)=>({id:i+1,time:today-86400*i,type:'photo',
+    additional:{thumbnail:{unit_id:100+i,cache_key:'v1'}}}))
+  nas={lists:[],images:[],closed:0,login:{session:{sid:'fixture',token:''}},
+    async post(body){
+      nas.lists.push(body.get('api')+':'+body.get('method')+':'+body.get('offset'))
+      return {success:true,data:{list:rows}}
+    },
+    async bytes(query){
+      nas.images.push(query.get('api')+':'+query.get('size'))
+      return jpeg.buffer.slice(jpeg.byteOffset,jpeg.byteOffset+jpeg.length)
+    }
+  }
+  const manifest=path.join(root,'desk/recommendations.json')
+  const read=()=>JSON.parse(fs.readFileSync(manifest))
+  const stale=()=>{
+    const data=read()
+    data.updated=Date.now()-73*3600000
+    data.attempted=0
+    fs.writeFileSync(manifest,JSON.stringify(data))
+  }
+  const add=(id='40')=>harness.form.onAddForm({parameters:{id,name:'MemoryCard'}})
+  return {...harness,owner,address,rows,read,stale,manifest,add}
+}
+
+test('pinned automatic card fills without UI and shares bounded cache across restarts, swipes and other cards',async t=>{
+  const {form,book,add,root,read,stale,today}=remote(t)
+  const preview=form.onAddForm({parameters:{id:'40',name:'MemoryCard',temp:true}})
+  assert.equal(preview.photo,'')
+  form.onUpdateForm('40')
+  form.onAddForm({parameters:{id:'49',name:'HistoryCard'}})
+  await book.toggle(frame(90,today,{team:true}),media)
+  assert.equal(nas.lists.length,0)
+  assert.equal(sent.get('49').pick,'s90')
+  form.onCastToNormalForm('40')
+  add('41')
+  const other=new Form()
+  other.context=form.context
+  other.onUpdateForm('40')
+  await Promise.all([ready(form),ready(other)])
+  assert.deepEqual(nas.lists,['SYNO.Foto.Browse.Item:list_with_filter:0'])
+  assert.deepEqual(nas.images,Array(5).fill('SYNO.Foto.Thumbnail:sm'))
+  assert.equal(nas.closed,1)
+  assert.equal(read().items.length,5)
+  assert.doesNotMatch(JSON.stringify(read()),/"sid"|"token"|"password"|filename/i)
+  for(const id of ['40','41']){
+    const data=sent.get(id)
+    assert.equal(data.title,'精彩时刻')
+    assert.equal(data.more,'')
+    assert.equal(JSON.parse(data.slides).length,5)
+    assert.ok(JSON.parse(data.slides).every(s=>s.pick.startsWith('p')))
+  }
+  const current=sent.get('40').pick
+  const reopened=new Form()
+  reopened.context=form.context
+  reopened.onFormEvent('40',JSON.stringify({action:'next',current}))
+  assert.notEqual(sent.get('40').pick,current)
+  reopened.onUpdateForm('40')
+  await ready(reopened)
+  assert.equal(nas.lists.length,1)
+  assert.equal(nas.images.length,5)
+  for(let i=0;i<5;i++){
+    stale()
+    form.onUpdateForm('40')
+    await ready(form)
+    const files=fs.readdirSync(path.join(root,'desk')).filter(f=>f.startsWith('auto_'))
+    assert.equal(files.length,10)
+    assert.deepEqual(new Set(files),new Set(read().items.map(p=>p.file)))
+    assert.ok(files.reduce((n,file)=>n+fs.statSync(path.join(root,'desk',file)).size,0)<=5*1024*1024)
+    assert.equal(nas.images.length,5*(i+2))
+  }
+  form.onRemoveForm('40')
+  assert.equal(book.recommendations().length,10)
+  form.onRemoveForm('41')
+  assert.deepEqual(book.recommendations(),[])
+  assert.equal(book.items()[0].key,'s90')
+  assert.equal(fs.readdirSync(path.join(root,'desk')).filter(f=>f.startsWith('auto_')).length,0)
+})
+
+test('no session, missing address, demo, or wrong owner cannot fetch. Expiry preserves local slides and backs off', async t=>{
+  const {form,root,book,add,address,stale}=remote(t)
+  const login=nas.login
+  nas.login={password:'ignored'}
+  add()
+  await ready(form)
+  nas.login=login
+  fs.unlinkSync(path.join(root,'address.json'))
+  form.onUpdateForm('40')
+  await ready(form)
+  fs.writeFileSync(path.join(root,'address.json'),JSON.stringify({...address,account:'different',owner:undefined}))
+  form.onUpdateForm('40')
+  await ready(form)
+  assert.equal(nas.lists.length,0)
+  fs.writeFileSync(path.join(root,'address.json'),JSON.stringify(address))
+  form.onUpdateForm('40')
+  await ready(form)
+  const photos=sent.get('40').slides
+  assert.ok(photos)
+  stale()
+  nas.post=async body=>{nas.lists.push(body.get('method'));return {success:false,error:{code:119}}}
+  form.onUpdateForm('40')
+  await ready(form)
+  form.onUpdateForm('40')
+  await ready(form)
+  assert.equal(nas.lists.length,2)
+  assert.equal(nas.images.length,5)
+  assert.equal(sent.get('40').slides,photos)
+  book.enter('demo')
+  form.onUpdateForm('40')
+  await ready(form)
+  assert.equal(nas.lists.length,2)
+  assert.equal(sent.get('40').photo,'')
+})
+
+test('autonomous selection reuses only validated personal browser thumbnails and refreshes without redownloading',async t=>{
+  const {form,owner,root,add,rows,read,stale}=remote(t)
+  rows.splice(5)
+  const dir=path.join(root,'thumbs-v1')
+  fs.mkdirSync(dir)
+  const items=rows.map((row,i)=>{
+    const file='100-1-'+i+'.img'
+    fs.writeFileSync(path.join(dir,file),jpeg)
+    return {file,size:jpeg.length,key:'0:p'+row.id+':'+(100+i)+':v1:sm'}
+  })
+  fs.writeFileSync(path.join(dir,'index.json'),JSON.stringify({owner,items}))
+  add()
+  await ready(form)
+  assert.equal(read().items.length,5)
+  assert.equal(nas.images.length,0)
+  stale()
+  rows[0].additional.thumbnail.cache_key='v2'
+  form.onUpdateForm('40')
+  await ready(form)
+  assert.equal(nas.images.length,1)
+  assert.ok(read().items.some(p=>p.version==='100:v2'))
+  assert.ok(!read().items.some(p=>p.version==='100:v1'))
+})
+
+test('logout and removing the last automatic card invalidate pending work, including a second process',async t=>{
+  for (const action of ['logout','remove','switch']) {
+    const {form,book,root,add}=remote(t)
+    let done
+    const blocked=new Promise(resolve=>{done=resolve})
+    nas.bytes=async()=>blocked
+    add()
+    await new Promise(resolve=>setImmediate(resolve))
+    assert.equal(nas.lists.length,1)
+    if(action==='remove')form.onRemoveForm('40')
+    else if(action==='switch') book.enter('other')
+    else book.clear()
+    done(jpeg.buffer.slice(jpeg.byteOffset,jpeg.byteOffset+jpeg.length))
+    await ready(form)
+    assert.deepEqual(new Picks(root).recommendations(),[])
+    assert.equal(fs.readdirSync(path.join(root,'desk')).filter(f=>f.startsWith('auto_')).length,0)
+    assert.ok(!sent.get('40')?.photo)
+  }
+})
+
+test('published registrations recover after reinstall. Only automatic cards permit prefetch',async t=>{
+  const {book,form,owner}=remote(t)
+  const api=globalThis.zhencangMemoryKit.formProvider
+  t.after(()=>delete api.getPublishedRunningFormInfos)
+  const published=[{formId:'51',formName:'HistoryCard'},{formId:'999',formName:'Other'}]
+  api.getPublishedRunningFormInfos=async()=>published
+  assert.equal(await book.syncPublished(),false)
+  assert.equal(sent.get('51').title,'精选')
+  assert.equal(book.registered('999'),false)
+  published.push({formId:'52',formName:'MemoryCard'})
+  assert.equal(await book.syncPublished(),true)
+  assert.equal(sent.get('52').title,'精彩时刻')
+  assert.equal(nas.lists.length,0)
+  form.onUpdateForm('52')
+  await ready(form)
+  assert.equal(nas.lists.length,1)
+  assert.equal(sent.get('51').photo,'')
+  assert.equal(new Picks(form.context.filesDir).store.owner,owner)
+})
+
+test('the one visible story opens and selects the current image, independent of the manual grid',async()=>{
+  const desk=fs.readFileSync(new URL('../entry/src/main/ets/views/Desk.ets',import.meta.url),'utf8')
+  assert.doesNotMatch(desk,/今日推荐|历史上的今天|ToggleType|openFormManager/)
+  const methods=['rebuild','displayed','candidate','toggleCandidate','showCandidate','choose','selectionChanged'].map(name=>{
+    const start=desk.indexOf('  '+(name==='selectionChanged'?'':'private ')+name+'(')
+    assert.notEqual(start,-1)
+    return desk.slice(start,desk.indexOf('\n  }',start)+4)
+  })
+  const source=stripTypeScriptTypes('export default function create(moments,momentQueue){return new class {\n'+methods.join('\n')+'\n}}')
+  const {default:create}=await import('data:text/javascript;base64,'+Buffer.from(source).toString('base64'))
+  const actions=[]
+  const view=create(moments,momentQueue)
+  Object.assign(view,{frames:sampleFrames(now),team:false,now,recent:[],photos:[],recommendations:[],
+    storyFeed:{update:rows=>actions.push(rows.length)},openFrame:f=>actions.push(f.key()),
+    onToggle:f=>actions.push(f.key()),load:()=>actions.push('picker')})
+  view.rebuild(false)
+  assert.deepEqual(actions,[5])
+  const next=view.photos[1]
+  view.displayed(1)
+  view.showCandidate()
+  view.toggleCandidate()
+  assert.deepEqual(actions.slice(-2),[next.key(),next.key()])
+  view.displayed(12)
+  view.rebuild()
+  assert.equal(view.candidate(),next)
+  view.choose()
+  view.selectionChanged()
+  assert.ok(view.selecting)
+  assert.equal(actions.at(-1),'picker')
+})
+
+test('manual selection copies a cached preview without new requests and survives automatic eviction',async t=>{
+  const {book,form,add,read}=remote(t)
+  add()
+  await ready(form)
+  const first=read().items[0]
+  const original=frame(first.id,first.stamp)
+  await book.toggle(original,{data:async()=>{throw Error('unexpected download')}})
+  const chosen=book.items()[0]
+  assert.equal(chosen.key,first.key)
+  assert.notEqual(chosen.file,first.file)
+  form.onRemoveForm('40')
+  assert.equal(fs.existsSync(book.pathFor(first)),false)
+  assert.deepEqual(fs.readFileSync(book.pathFor(chosen)),jpeg)
+  assert.equal(form.onAddForm({parameters:{name:'HistoryCard',id:'65'}}).pick,first.key)
+  book.remove(chosen.key)
+  assert.equal(sent.get('65').pick,'curate')
+  assert.equal(fs.existsSync(book.pathFor(chosen)),false)
+})
+
+test('lock-screen, unrecognized and transient forms never start a recommendation fetch',async t=>{
+  const {book,form}=remote(t)
+  for (const parameters of [{name:'MemoryCard',id:'55',location:6},{name:'Other',id:'56'},
+    {name:'MemoryCard',id:'57',temp:true}]) {
+    assert.equal(form.onAddForm({parameters}).photo,'')
+    form.onUpdateForm(parameters.id)
+    assert.equal(book.registered(parameters.id),false)
+  }
+  const api=globalThis.zhencangMemoryKit.formProvider
+  t.after(()=>delete api.getPublishedRunningFormInfos)
+  api.getPublishedRunningFormInfos=async()=>[{formName:'MemoryCard',formLocation:1,formId:'58'}]
+  assert.equal(await book.syncPublished(),false)
+  assert.equal(book.registered('58'),false)
+  await ready(form)
+  assert.deepEqual(nas.lists,[])
+})
+
+test('only low-yield pages need a second list, oversized previews and expired copies cannot displace a working set',async t=>{
+  const {form,book,add,stale,rows,read}=remote(t)
+  const first=nas.post
+  nas.post=async q=>{
+    if(q.get('offset')!=='0')return first(q)
+    nas.lists.push(q.get('offset'))
+    return {success:true,data:{list:Array.from({length:72},(_,i)=>({id:200+i,time:rows[0].time,type:'video'}))}}
+  }
+  add()
+  await ready(form)
+  assert.equal(nas.lists.length,2)
+  assert.ok(nas.lists[1].endsWith(':72'))
+  assert.equal(nas.images.length,5)
+  const saved=read().items
+  nas.post=first
+  for(const row of rows)row.additional.thumbnail.cache_key='edited'
+  stale()
+  let downloads=0
+  nas.bytes=async()=>{downloads++;return new ArrayBuffer(512*1024+1)}
+  form.onUpdateForm('40')
+  await ready(form)
+  assert.equal(downloads,5)
+  assert.deepEqual(book.recommendations(),saved)
+  stale()
+  nas.post=async()=>({success:true,data:{list:[]}})
+  form.onUpdateForm('40')
+  await ready(form)
+  assert.deepEqual(book.recommendations(),[])
+  assert.equal(sent.get('40').photo,'')
 })

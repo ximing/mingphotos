@@ -14,7 +14,7 @@ export struct PrivacySheet {
     Scroll() {
       Column({ space: 16 }) {
         if (this.consent) {
-          Text('同意后，映日将通过 HTTPS 向你指定的群晖发送账号、密码和所填验证码，用于登录和浏览相册。请先核对服务器地址。取消不会发起连接，你仍可浏览离线演示。')
+          Text('同意后，帧藏将通过 HTTPS 向你指定的群晖发送账号、密码和所填验证码，用于登录和浏览相册。密码、设备令牌和会话保存在本机系统凭据库。下次打开优先复用会话，失效时尝试自动登录。退出登录会清除这些凭据。请先核对服务器地址。取消不会发起连接，你仍可浏览离线演示。')
             .fontSize(16).lineHeight(25).fontColor($r('app.color.brand_text')).width('100%').padding(14)
             .backgroundColor($r('app.color.bg_surface_soft')).borderRadius(14)
         }

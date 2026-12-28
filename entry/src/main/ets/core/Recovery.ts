@@ -55,13 +55,14 @@ export interface RecordFiles {
   legacyDigest(file: AssetFile): Promise<string>
 }
 
-export const recordRoot = '/home/yingri'
+export const recordRoot = '/home/zhencang'
 export const recordsPerFile = 4096
 const header = 22
+const recordMagic: number[] = [90, 67, 48, 49] // ZC01
 export const maxRecordBytes = header + recordsPerFile * 97
 
 export function validDevice(id: string): boolean {
-  return /^yr-[A-Za-z0-9_]{1,32}-[0-9a-f]{32}$/.test(id)
+  return /^zc-[A-Za-z0-9_]{1,32}-[0-9a-f]{32}$/.test(id)
 }
 
 export function deviceLabel(id: string): string {
@@ -69,7 +70,7 @@ export function deviceLabel(id: string): string {
 }
 
 export function validPart(name: string): boolean {
-  return /^yr1-[0-9]{13}-[0-9a-f]{64}\.dat$/.test(name)
+  return /^zc1-[0-9]{13}-[0-9a-f]{64}\.dat$/.test(name)
 }
 
 export function contentPrint(files: AssetFile[], moving: boolean): string {
@@ -90,12 +91,12 @@ function hexAt(data: Uint8Array, start: number, length: number): string {
 
 function invalid(): Error { return new Error('群晖记录不完整或设备不匹配，本机记录未改变') }
 
-// Header YR01, device UUID, big-endian count. A body is absent (old
+// Header ZC01, device UUID, big-endian count. A body is absent (old
 // receipt), a legacy whole-file digest, SHA-256, or two ordered SHA-256s.
 export function encodePrints(id: string, rows: RevisionPrint[]): Uint8Array {
   if (!validDevice(id) || rows.length < 1 || rows.length > recordsPerFile) throw invalid()
   const out = new Uint8Array(header + 97 * rows.length)
-  out.set([89, 82, 48, 49])
+  out.set(recordMagic)
   putHex(out, 4, id.slice(-32))
   out[20] = rows.length >>> 8
   out[21] = rows.length & 255
@@ -112,7 +113,7 @@ export function encodePrints(id: string, rows: RevisionPrint[]): Uint8Array {
 
 export function decodePrints(id: string, bytes: Uint8Array): RevisionPrint[] {
   if (!validDevice(id) || bytes.length < header || bytes.length > maxRecordBytes ||
-    hexAt(bytes, 0, 4) !== '59523031' || hexAt(bytes, 4, 16) !== id.slice(-32)) throw invalid()
+    recordMagic.some((b: number, i: number) => bytes[i] !== b) || hexAt(bytes, 4, 16) !== id.slice(-32)) throw invalid()
   const n = bytes[20] * 256 + bytes[21]
   if (!n || n > recordsPerFile) throw invalid()
   const rows: RevisionPrint[] = []
@@ -156,7 +157,7 @@ export class Recovery {
     try {
       this.retained = await this.binding.read()
     } catch (_) {
-      this.bindingWarning = '暂时无法读取接续编号。重装后可手动找回，或重新打开映日再试。'
+      this.bindingWarning = '暂时无法读取接续编号。重装后可手动找回，或重新打开帧藏再试。'
       return
     }
     if (this.log.id) {

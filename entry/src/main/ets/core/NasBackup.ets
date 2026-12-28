@@ -101,7 +101,7 @@ export class PersonalStation implements Station {
   private async sendLegacy(fields: Record<string, string>, name: string,
     progress: rcp.OnUploadProgress): Promise<StationReply> {
     const path = this.path + '.multipart'
-    const boundary = '----MingPhotos' + Date.now() + Math.random().toString(16).slice(2)
+    const boundary = '----ZhenCang' + Date.now() + Math.random().toString(16).slice(2)
     let created = false
     try {
       let length: number

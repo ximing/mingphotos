@@ -33,7 +33,7 @@ assert.equal(entry.name,'entry-default')
 const hapName = entry.name + '.hap'
 assert.deepEqual(names(file).filter(n=>/\.(?:hap|hsp)$/i.test(n)),[hapName])
 
-const dir = mkdtempSync(join(tmpdir(),'mingphotos-store-'))
+const dir = mkdtempSync(join(tmpdir(),'zhencang-store-'))
 try {
   const hap = join(dir,hapName)
   writeFileSync(hap,read(file,hapName),{flag:'wx', mode:0o600})
@@ -49,7 +49,7 @@ try {
   assert.equal(inside.app.icon,'$media:logo')
   const resources = join(root,'AppScope/resources/base')
   const labels = JSON.parse(readFileSync(join(resources,'element/string.json')))
-  assert.equal(labels.string.find(s=>s.name==='app_name')?.value,'映日')
+  assert.equal(labels.string.find(s=>s.name==='app_name')?.value,'帧藏')
   const home = inside.module.abilities.find(a=>a.name===inside.module.mainElement)
   assert.equal(home.icon,inside.app.icon)
   assert.equal(home.startWindowIcon,inside.app.icon)

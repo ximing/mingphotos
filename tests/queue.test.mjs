@@ -300,7 +300,7 @@ test('layout responds to narrow outer screen, tablet, split screen and actual ho
 
 test('after a process restart an incomplete album resumes without re-exporting verified assets',async()=>{
  const rows=[]
- const root='/home/Photos/MobileBackup/映日/2026/12/'
+ const root='/home/Photos/MobileBackup/帧藏/2026/12/'
  const cfg=new BackupConfig()
  cfg.owner='a'
  const h=fake(group(4),cfg)

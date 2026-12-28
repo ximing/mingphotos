@@ -10,7 +10,7 @@ import { Photos } from '../entry/src/main/ets/core/Library.ts'
 import { backupFolder, storeOriginal } from '../entry/src/main/ets/core/Upload.ts'
 
 const when = new Date(2025, 0, 1, 0, 0, 1).getTime()
-const folder = '/home/Photos/MobileBackup/映日/2025/01'
+const folder = '/home/Photos/MobileBackup/帧藏/2025/01'
 const sha = data => createHash('sha256').update(data).digest('hex')
 const md5 = data => createHash('md5').update(data).digest('hex')
 const ok = data => ({ success: true, data })
@@ -66,7 +66,7 @@ const submit = (s, name = 'IMG_01.jpg', bytes = sample, pair = '') =>
 
 test('personal Photos only, capture month in local time and no untrusted path input', async () => {
   assert.equal(backupFolder(when), folder)
-  assert.equal(backupFolder(when - 2000), '/home/Photos/MobileBackup/映日/2024/12')
+  assert.equal(backupFolder(when - 2000), '/home/Photos/MobileBackup/帧藏/2024/12')
   const s = station()
   for (const ms of [-1, 0, NaN, Infinity, Number.MAX_SAFE_INTEGER]) assert.throws(() => backupFolder(ms))
   for (const n of ['../photo/a.jpg', 'a\\b.jpg', '.hidden.png', 'x\r\npart.mp4', 'root.exe', 'x.jpg\0.jpg']) {
@@ -230,7 +230,7 @@ async function connection() {
 for (const version of [20, 21, 24]) {
   test('native API ' + version + ' posts file last with intact bytes, valid session and no redirects', async t => {
     deviceInfo.sdkApiVersion = version
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ming-upload-'))
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'zhencang-upload-'))
     t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
     const original = path.join(dir, 'temp-export')
     const bytes = Buffer.alloc(600017, 0x8c)

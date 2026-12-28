@@ -99,9 +99,14 @@ const asset = {
   },
   async add(attrs) {
     const key=Buffer.from(attrs.get(this.Tag.ALIAS)).toString()
-    assert.equal(key,'yingri.backup.device.v1')
+    if (key.startsWith('zc1\n')) {
+      assert.equal(attrs.has(this.Tag.IS_PERSISTENT),false)
+      assert.ok(attrs.get(this.Tag.SECRET).byteLength<=1024)
+    } else {
+      assert.equal(key,'zhencang.backup.device.v1')
+      assert.equal(attrs.get(this.Tag.IS_PERSISTENT),true)
+    }
     assert.equal(attrs.get(this.Tag.SYNC_TYPE),this.SyncType.NEVER)
-    assert.equal(attrs.get(this.Tag.IS_PERSISTENT),true)
     assert.equal(attrs.get(this.Tag.CONFLICT_RESOLUTION),this.ConflictResolution.OVERWRITE)
     persistent.set(key,new Map(attrs))
   },
@@ -110,7 +115,7 @@ const asset = {
     if (!persistent.delete(key)) throw {code:this.ErrorCode.NOT_FOUND}
   }
 }
-globalThis.mingAssetKit = {
+globalThis.zhencangAssetKit = {
   asset, relationalStore,
   bundleManager: {BundleFlag:{GET_BUNDLE_INFO_WITH_REQUESTED_PERMISSION:16},
     getBundleInfoForSelfSync:()=>({reqPermissionDetails:state.acl?[{name:'ohos.permission.READ_IMAGEVIDEO'}]:[]})},
@@ -150,7 +155,7 @@ registerHooks({
   },
   load(url, ctx, next) {
     if(url==='mock:asset-kit') return {format:'module',shortCircuit:true,source:
-      'export const {asset,relationalStore,connection,bundleManager,rcp,deviceInfo,abilityAccessCtrl,dataSharePredicates,fileIo,fileUri,hash,statfs,photoAccessHelper,util}=globalThis.mingAssetKit; export const common={},Permissions={},BusinessError={}'}
+      'export const {asset,relationalStore,connection,bundleManager,rcp,deviceInfo,abilityAccessCtrl,dataSharePredicates,fileIo,fileUri,hash,statfs,photoAccessHelper,util}=globalThis.zhencangAssetKit; export const common={},Permissions={},BusinessError={}'}
     if(url.endsWith('.ets')) return {format:'module',shortCircuit:true,
       source:stripTypeScriptTypes(fs.readFileSync(new URL(url),'utf8'))}
     return next(url,ctx)
@@ -168,7 +173,7 @@ function sample(n,name,album,kind='photo') {
 function setup(t) {
   persistent.clear()
   deviceInfo.sdkApiVersion=24
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ming-assets-'))
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'zhencang-assets-'))
   const ctx={cacheDir:root,applicationInfo:{accessTokenId:5}}
   const assets=[sample(1,'春日 合照.HEIC',17,'motion'),sample(2,'clip.mp4',17,'video'),sample(3,'other.jpg',21)]
   state={ctx,assets,clip:Buffer.from('clip bytes'),queries:[],open:0,albumQueries:0,fdClosed:0,requests:0,
@@ -345,7 +350,7 @@ test('personal records use scoped File Station paths, bounded validated download
   const {PersonalRecords}=await import('../entry/src/main/ets/core/RecordFiles.ets')
   const {encodePrints,validDevice,maxRecordBytes,validPart}=await import('../entry/src/main/ets/core/Recovery.ts')
   const api={mediaEndpoint:()=>'https://example.test/webapi/entry.cgi',headers:()=>({})}
-  const base='/home/yingri'
+  const base='/home/zhencang'
   let remoteName,stored,id,failure=408
   const calls=[]
   const wire={
@@ -390,7 +395,7 @@ test('personal records use scoped File Station paths, bounded validated download
   id=records.newId()
   assert.equal(validDevice(id),true)
   assert.notEqual(records.newId(),id)
-  assert.match(id,/^yr-Mate_80-/)
+  assert.match(id,/^zc-Mate_80-/)
   assert.deepEqual(await records.devices(()=>true),[])
   failure=403
   await assert.rejects(records.devices(()=>true))
@@ -398,7 +403,7 @@ test('personal records use scoped File Station paths, bounded validated download
   const payload=encodePrints(id,[{revision:'b'.repeat(64),content:'c'.repeat(64)}])
   await records.put(id,payload,1798300000000)
   assert.deepEqual(stored,payload)
-  assert.equal(fs.readdirSync(root).some(f=>f.startsWith('yr-log-')),false)
+  assert.equal(fs.readdirSync(root).some(f=>f.startsWith('zc-log-')),false)
   let pages=0
   await assert.rejects(records.devices(()=>++pages<2),/前台/)
   assert.deepEqual(await records.devices(()=>true),[{id,label:'Mate 80 · '+id.slice(-8),updated:1798300000000}])
@@ -429,7 +434,7 @@ test('picker to queue to NAS transfer: verifies both live resources, cleans stag
         const fields=body.fields
         assert.equal(fields.overwrite,'false')
         assert.equal(fields.api,'SYNO.FileStation.Upload')
-        assert.match(fields.path,/^\/home\/Photos\/MobileBackup\/映日\/\d{4}\/\d\d$/)
+        assert.match(fields.path,/^\/home\/Photos\/MobileBackup\/帧藏\/\d{4}\/\d\d$/)
         const key=fields.path+'/'+fields.file.remoteFileName
         assert.equal(files.has(key),false)
         files.set(key,fs.readFileSync(fields.file.contentOrPath))
@@ -586,7 +591,7 @@ test('legacy receipts migrate once, tolerate a broken line, retain the newest st
   const {openBackup,closeCatalog,backupOwner,forgetBackup}=await import('../entry/src/main/ets/core/BackupStore.ets')
   const owner='sample'
   const row={key:'old',name:'old.jpg',bytes:7,moving:false,status:'saved',verifiedAt:100,
-    targets:['/home/Photos/MobileBackup/映日/2026/01/old.jpg']}
+    targets:['/home/Photos/MobileBackup/帧藏/2026/01/old.jpg']}
   const gone={...row,key:'gone',name:'gone.jpg'}
   const config=path.join(root,'mobile-backup.json')
   const journal=path.join(root,'mobile-history.jsonl')
@@ -614,7 +619,7 @@ test('a failed migration leaves the old files intact and rolls back partial work
   state.ctx.filesDir=root
   const {openBackup,backupOwner}=await import('../entry/src/main/ets/core/BackupStore.ets')
   const row={key:'sample',name:'old.jpg',bytes:7,moving:false,status:'saved',verifiedAt:100,
-    targets:['/home/Photos/MobileBackup/映日/2026/01/old.jpg']}
+    targets:['/home/Photos/MobileBackup/帧藏/2026/01/old.jpg']}
   const journal=path.join(root,'mobile-history.jsonl')
   const text=JSON.stringify('sample')+'\n'+JSON.stringify(row)
   fs.writeFileSync(journal,text)
@@ -668,7 +673,7 @@ test('persistent recovery survives removal of the RDB, scopes logins, and is cle
     async stationPost(h,body) {
       const f=body.fields
       assert.equal(f.overwrite,'false')
-      assert.match(f.path,/^\/home\/yingri\/yr-Mate_80-[a-f0-9]{32}$/)
+      assert.match(f.path,/^\/home\/zhencang\/zc-Mate_80-[a-f0-9]{32}$/)
       copies.set(f.path+'/'+f.file.remoteFileName,new Uint8Array(fs.readFileSync(f.file.contentOrPath)))
       calls.push('save')
       return {success:true}
@@ -677,7 +682,7 @@ test('persistent recovery survives removal of the RDB, scopes logins, and is cle
       const params=Object.fromEntries(new URLSearchParams(body))
       const folder=JSON.parse(params.folder_path)
       assert.equal(params.api,'SYNO.FileStation.List')
-      assert.equal(folder,'/home/yingri/'+(await local.read()).id)
+      assert.equal(folder,'/home/zhencang/'+(await local.read()).id)
       const entries=Array.from(copies.keys()).map(path=>({path,name:path.split('/').pop(),isdir:false}))
       calls.push('parts')
       return {success:true,data:{offset:0,total:entries.length,files:entries}}
@@ -757,7 +762,7 @@ test('a silently dropped system write cannot be reported as a retained identifie
   const add=asset.add
   t.after(()=>{asset.add=add})
   asset.add=async()=>{}
-  await assert.rejects(binding.write({id:'yr-Test-'+'e'.repeat(32),enabled:true,synced:false}),/未能保存/)
+  await assert.rejects(binding.write({id:'zc-Test-'+'e'.repeat(32),enabled:true,synced:false}),/未能保存/)
 })
 
 test('explicit account replacement clears the previous slot, and a delayed write cannot reverse logout',async t=>{
@@ -765,7 +770,7 @@ test('explicit account replacement clears the previous slot, and a delayed write
   state.ctx.filesDir=root
   const {DeviceBinding,clearDeviceBinding}=await import('../entry/src/main/ets/core/DeviceBinding.ets')
   const {openBackup,closeCatalog}=await import('../entry/src/main/ets/core/BackupStore.ets')
-  const link={id:'yr-Mate_80-'+'2'.repeat(32),enabled:true,synced:true}
+  const link={id:'zc-Mate_80-'+'2'.repeat(32),enabled:true,synced:true}
   const binding=new DeviceBinding('original')
   const old=await openBackup(state.ctx,'original')
   closeCatalog(old.catalog)
@@ -783,4 +788,29 @@ test('explicit account replacement clears the previous slot, and a delayed write
   release()
   await Promise.all([writing,removing])
   assert.equal(persistent.size,0)
+})
+
+test('session storage is device-only, nonpersistent, scoped, and logout wins a pending update', async t => {
+  setup(t)
+  const {readLogin,writeLogin,forgetLogin}=await import('../entry/src/main/ets/core/VaultStore.ets')
+  const host='https://photos.example.test:5001', user='example', session={sid:'demo',token:'mock'}
+  const store=record=>writeLogin(host,user,'fake','device',record)
+  assert.equal(await store(undefined),false)
+  assert.deepEqual(await readLogin(host,user),{password:'fake',deviceId:'device'})
+  assert.equal(await store(session),true)
+  assert.deepEqual((await readLogin(host,user)).session,session)
+  assert.equal(await readLogin(host+1,user),undefined)
+  assert.equal(await readLogin(host,'other'),undefined)
+  assert.equal(await store({sid:'x'.repeat(1100),token:''}),false)
+  assert.deepEqual(await readLogin(host,user),{password:'fake',deviceId:'device'})
+  const add=asset.add
+  t.after(()=>{asset.add=add})
+  let release
+  const pending=new Promise(resolve=>{release=resolve})
+  asset.add=async attrs=>{await pending;await add.call(asset,attrs)}
+  const writing=store(session)
+  const clearing=forgetLogin(host,user)
+  release()
+  await Promise.all([writing,clearing])
+  assert.equal(await readLogin(host,user),undefined)
 })

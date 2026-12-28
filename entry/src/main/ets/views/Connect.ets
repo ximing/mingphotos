@@ -36,6 +36,7 @@ export struct Connect {
   @Prop busy: boolean = false
   @Prop error: string = ''
   @Prop fromCard: boolean = false
+  @Prop remembered: boolean = false
   onSignIn: (password: string, code: string, demo: boolean) => Promise<void> = async () => {}
   @State private password: string = ''
   @State private code: string = ''
@@ -56,9 +57,9 @@ export struct Connect {
       Column().width('100%').height('100%')
         .linearGradient({ angle: 155, colors: [['#80112F38', 0], ['#00112F38', 0.55]] })
       Column({ space: 6 }) {
-        Text('映日').fontSize(this.layout.side || this.layout.spacious ? 42 : this.layout.compact ? 27 : 33)
+        Text('帧藏').fontSize(this.layout.side || this.layout.spacious ? 42 : this.layout.compact ? 27 : 33)
           .fontWeight(FontWeight.Bold).fontColor('#FFFFFF').letterSpacing(3)
-        Text('MING PHOTOS').fontSize(this.layout.side || this.layout.spacious ? 12 : 10)
+        Text('ZHENCANG').fontSize(this.layout.side || this.layout.spacious ? 12 : 10)
           .letterSpacing(2.5).fontColor('#FFFFFF').fontWeight(FontWeight.Bold)
       }.alignItems(HorizontalAlign.Start)
         .padding(this.layout.side || this.layout.spacious ? 30 : this.layout.compact ? 16 : 21)
@@ -69,8 +70,8 @@ export struct Connect {
   credentials() {
     Flex({ direction: this.layout.narrow ? FlexDirection.Column : FlexDirection.Row, alignItems: ItemAlign.Start }) {
       Column() {
-        LoginField({ label: '密码', hint: '仅本次登录', value: $password, kind: InputType.Password,
-          layout: this.layout, busy: this.busy })
+        LoginField({ label: '密码', hint: this.remembered ? '已保存，可留空' : '登录后会记住', value: $password,
+          kind: InputType.Password, layout: this.layout, busy: this.busy })
       }.width(this.layout.narrow ? '100%' : '59%').flexShrink(0)
       Column() {
         LoginField({ label: '两步验证码', hint: '选填', value: $code, kind: InputType.Number,
@@ -184,7 +185,7 @@ export struct ConfirmConnection {
         '」。只有确认是同一台群晖，才可沿用桌面精选、视频标记和备份设置。已开启的自动备份可能继续上传。'
     }
     if (this.step === 'demo') return '演示精选将被清除。群晖账号的本机记录会保留。'
-    return '将清除原连接的桌面精选、视频标记、备份设置、备份记录和手选清单和进度，无法恢复。手机和群晖中的原件都会保留。' +
+    return '将清除原连接的桌面精选、视频标记、备份设置、备份记录和手选清单、已保存的登录凭据和进度，无法恢复。手机和群晖中的原件都会保留。' +
       (this.step === 'logout' ? '正在发送的文件可能已写入群晖。' : '')
   }
 
@@ -220,6 +221,7 @@ export struct ReauthSheet {
   @Prop account: string = ''
   @Prop busy: boolean = false
   @Prop error: string = ''
+  @Prop remembered: boolean = false
   onSubmit: (password: string, code: string) => Promise<void> = async () => {}
   onCancel: () => void = () => {}
   @State private password: string = ''
@@ -240,15 +242,16 @@ export struct ReauthSheet {
       Column({ space: 14 }) {
         Text('会话已失效，请重新登录').fontSize(23).fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.text_primary')).width('100%')
-        Text('仅刷新内存中的登录会话，本机桌面精选、视频标记与备份记录均会保留。')
+        Text(this.remembered ? '将使用已保存的密码重新登录。桌面精选、视频标记与备份记录都会保留。' :
+          '重新登录后会记住密码。桌面精选、视频标记与备份记录都会保留。')
           .fontSize(14).lineHeight(22).fontColor($r('app.color.text_secondary')).width('100%')
         Column({ space: 6 }) {
           Text(this.account).fontSize(16).fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.text_primary')).width('100%')
           Text(this.host).fontSize(13).fontColor($r('app.color.text_muted')).width('100%')
         }.width('100%').padding(14).borderRadius(14).backgroundColor($r('app.color.bg_surface_muted'))
-        LoginField({ label: '密码', hint: '仅本次刷新会话', value: $password, kind: InputType.Password,
-          layout: this.layout, busy: this.busy })
+        LoginField({ label: '密码', hint: this.remembered ? '已保存，可留空' : '登录后会记住', value: $password,
+          kind: InputType.Password, layout: this.layout, busy: this.busy })
         LoginField({ label: '两步验证码', hint: '选填', value: $code, kind: InputType.Number,
           layout: this.layout, busy: this.busy })
         if (this.error) {

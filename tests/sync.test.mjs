@@ -182,7 +182,7 @@ function device(items = [ref(),ref('b')]) {
     },
     send:async (file,stamp,pair,progress,verified)=>{
       h.sent.push(file.name)
-      verified('/home/Photos/MobileBackup/映日/2026/01/'+file.name,sum)
+      verified('/home/Photos/MobileBackup/帧藏/2026/01/'+file.name,sum)
       return false
     }
   }

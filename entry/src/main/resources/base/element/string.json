@@ -6,19 +6,19 @@
     },
     {
       "name": "card_name",
-      "value": "今日推荐"
+      "value": "精彩时刻"
     },
     {
       "name": "card_desc",
-      "value": "每天从桌面精选轮播照片。点照片回看，点右上角换一张。"
+      "value": "添加后自动从个人空间选片，桌面可见时每 8 秒轮播。点照片回看。"
     },
     {
       "name": "history_card_name",
-      "value": "历史上的今天"
+      "value": "精选"
     },
     {
       "name": "history_card_desc",
-      "value": "只展示你选过的往年同日照片。没有匹配时保留空白。"
+      "value": "只轮播你在帧藏里选择的照片。在「回忆」中管理精选。"
     },
     {
       "name": "backup_reason",

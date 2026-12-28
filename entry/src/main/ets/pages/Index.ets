@@ -8,12 +8,15 @@ import { loginLayout, SafeInsets } from '../core/Layout'
 import { BackupPane } from '../views/BackupPane'
 import { common } from '@kit.AbilityKit'
 import { fileIo as fs } from '@kit.CoreFileKit'
-import { Frame, PhotoAlbum, Selection, merge, isSessionExpired } from '../core/Library'
+import { Frame, PhotoAlbum, Selection, merge, isSessionExpired, LoginRejectedError } from '../core/Library'
 import { Library, saveFile, discard } from '../core/Media'
 import { readDiag, clearDiag, recordDiag } from '../core/Diag'
 import { Picks } from '../widget/Picks'
+import { CardSource } from '../widget/CardSource'
 import { addressFor, readAddress, selectAddress } from '../core/Identity'
 import type { Address } from '../core/Identity'
+import { readLogin, writeLogin, forgetLogin } from '../core/VaultStore'
+import type { SavedLogin } from '../core/Vault'
 import { Connect, ConfirmConnection, ReauthSheet } from '../views/Connect'
 import { Desk, MemoryCover } from '../views/Desk'
 import { Albums } from '../views/Albums'
@@ -36,13 +39,17 @@ interface LocalRecord { owner: string; items?: Selection[] }
 struct Index {
   @State private policyMode: string = ''
   @State private connected: boolean = false
+  @State private restoring: boolean = true
+  @State private restoreIssue: string = ''
   @State private signing: boolean = false
   @State private decision: string = ''
   private resolveDecision?: (answer: string) => void
   private previous?: Address
-  @State private host: string = ''
+  private saved?: SavedLogin
+  @State @Watch('syncRemembered') private host: string = ''
   @State private ip: string = ''
-  @State private account: string = ''
+  @State @Watch('syncRemembered') private account: string = ''
+  @State private remembered: boolean = false
   @State private loginError: string = ''
   @State private reauth: boolean = false
   @State private reauthBusy: boolean = false
@@ -89,6 +96,8 @@ struct Index {
   @State private error: string = ''
   @State private active: number = -1
   @State private selected: Selection[] = []
+  @State private selectingPicks: boolean = false
+  @State private recommendations: Selection[] = []
   @State private choosing: boolean = false
   @State private settings: boolean = false
   @State private generation: number = 0
@@ -101,7 +110,10 @@ struct Index {
 
   focusChanged(): void {
     this.queue?.foreground(this.foreground)
-    if (this.foreground) this.checkFold()
+    if (this.foreground) {
+      this.checkFold()
+      this.recommendations = this.book?.recommendations() ?? []
+    }
   }
 
   private checkFold(): void {
@@ -144,6 +156,64 @@ struct Index {
     }
     if (this.openPick.startsWith('d') &&
       this.book.items().some((p: Selection) => p.key === this.openPick)) this.connect('', '', true)
+    else this.restore()
+  }
+
+  syncRemembered(): void {
+    this.remembered = this.saved !== undefined && this.previous !== undefined &&
+      this.host === this.previous.host && this.account === this.previous.account
+  }
+
+  private async restore(): Promise<void> {
+    const id = this.session
+    const previous = this.previous
+    this.restoreIssue = ''
+    if (!previous) { this.restoring = false; return }
+    let saved: SavedLogin | undefined
+    try {
+      saved = await readLogin(previous.host, previous.account)
+    } catch (_) {
+      if (this.session === id) this.restoreIssue = '无法读取本机登录凭据，请稍后重试'
+      return
+    }
+    if (this.session !== id || this.signing || this.connected) return
+    this.saved = saved
+    this.syncRemembered()
+    if (!saved || this.host !== previous.host || this.ip !== previous.ip || this.account !== previous.account) {
+      this.restoring = false
+      return
+    }
+    await this.connect('', '', false, true)
+  }
+
+  private async dropSaved(message: string, host: string, account: string): Promise<void> {
+    if (!message.includes('账号或密码不正确') || !host || !account) return
+    this.saved = undefined
+    this.syncRemembered()
+    try { await forgetLogin(host, account) } catch (_) {}
+  }
+
+  private async persistLogin(address: Address, prior: Address | undefined, password: string,
+    deviceId: string, library: Library): Promise<void> {
+    const id = this.session
+    if (prior && (prior.host !== address.host || prior.account !== address.account)) {
+      try { await forgetLogin(prior.host, prior.account) } catch (_) {}
+    }
+    if (this.session !== id) return
+    this.remember(address)
+    library.keepSession = false
+    try {
+      const session = library.api?.currentSession()
+      library.keepSession = await writeLogin(address.host, address.account, password, deviceId, session)
+      if (this.session !== id) return
+      this.saved = { password: password, deviceId: deviceId, session: library.keepSession ? session : undefined }
+      this.syncRemembered()
+    } catch (_) {
+      if (this.session !== id) return
+      this.saved = undefined
+      this.syncRemembered()
+      this.toast('已登录，这次没能在本机记住密码')
+    }
   }
 
   aboutToDisappear(): void {
@@ -164,6 +234,7 @@ struct Index {
     if (this.settings) { this.settings = false; return true }
     if (this.showHistory) { this.showHistory = false; return true }
     if (this.search) { this.search = false; return true }
+    if (this.tab === 2 && this.selectingPicks) { this.selectingPicks = false; return true }
     if (this.tab === 0 && this.photoView.parent) { this.backPhotos(); return true }
     if (this.tab === ALBUMS && (this.album.id || this.smart.kind)) { this.backAlbum(); return true }
     if (this.connected && this.tab !== 0) { this.changeTab(0); return true }
@@ -188,13 +259,17 @@ struct Index {
     if (resolve) resolve(choice)
   }
 
-  private promptReauth(kind: string, selection?: Selection): void {
-    if (!this.connected || this.library?.demo || this.reauth) return
+  private async promptReauth(kind: string, selection?: Selection): Promise<void> {
+    if (!this.connected || this.library?.demo || this.reauth || this.reauthBusy) return
     this.pendingRetry = kind
     this.pendingSelection = selection
     this.reauthError = ''
-    this.reauth = true
     recordDiag('auth', 'session_expired', kind || 'general')
+    if (this.saved?.password) {
+      await this.submitReauth('', '')
+      return
+    }
+    this.reauth = true
   }
 
   private closeReauth(): void {
@@ -208,10 +283,20 @@ struct Index {
   private async submitReauth(password: string, otp: string): Promise<void> {
     if (this.reauthBusy || !this.library?.api || this.library.demo) return
     const id = this.session
+    const pass = password || this.saved?.password || ''
+    const deviceId = otp.trim() ? '' : (this.saved?.deviceId ?? '')
+    if (!pass) {
+      this.reauthError = '请输入账号和密码'
+      this.reauth = true
+      return
+    }
     this.reauthBusy = true
     this.reauthError = ''
     try {
-      await this.library.api.login(this.account, password, otp)
+      const did = await this.library.api.login(this.account, pass, otp, deviceId)
+      if (this.session !== id) return
+      const nextDevice = did || (otp.trim() ? '' : deviceId)
+      if (this.previous) await this.persistLogin(this.previous, this.previous, pass, nextDevice, this.library)
       if (this.session !== id) return
       recordDiag('auth', 'reauth_ok', this.pendingRetry || 'general')
       const retry = this.pendingRetry
@@ -222,6 +307,7 @@ struct Index {
       this.pendingSelection = undefined
       this.toast('会话已恢复')
       this.library?.invalidatePages()
+      this.prepareDesktop(true)
       if (retry === 'search' && this.search) {
         this.searchRevision++
       } else if (retry === 'load') {
@@ -246,6 +332,8 @@ struct Index {
     } catch (e) {
       if (this.session === id) {
         this.reauthError = (e as Error).message || '重新登录失败，请核对密码或验证码'
+        this.reauth = true
+        if (!password) await this.dropSaved(this.reauthError, this.host, this.account)
         recordDiag('auth', 'reauth_fail', this.reauthError)
       }
     } finally {
@@ -293,20 +381,34 @@ struct Index {
     this.account = address.account
   }
 
-  private async connect(password: string, otp: string, demo: boolean): Promise<void> {
+  private async connect(password: string, otp: string, demo: boolean, automatic: boolean = false): Promise<void> {
     if (this.signing || this.connected) return
     this.signing = true
     this.loginError = ''
     const id = ++this.session
     let library: Library | undefined
+    let target: Address | undefined
+    let pass = password
+    let deviceId = ''
     try {
-      const target = demo ? undefined : addressFor(this.host, this.ip, this.account)
+      target = demo ? undefined : addressFor(this.host, this.ip, this.account)
+      if (target && !pass && this.saved && this.previous &&
+        target.host === this.previous.host && target.account === this.previous.account) {
+        pass = this.saved.password
+        if (!otp.trim()) deviceId = this.saved.deviceId
+      }
       library = new Library(this.ctx, target?.host ?? '', target?.ip ?? '')
       let owner = 'demo'
+      let signedIn = false
       let backupAvailable = true
       if (target) {
         if (!library.api) throw new Error('无法建立群晖会话')
-        await library.api.login(target.account, password, otp)
+        const prior = this.previous
+        const session = automatic && prior && target.host === prior.host && target.account === prior.account &&
+          target.ip === prior.ip && !password && !otp ? this.saved?.session : undefined
+        const resumed = session ? await library.resume(session) : false
+        if (this.session !== id) { library.close(); return }
+        const did = resumed ? '' : await library.api.login(target.account, pass, otp, deviceId)
         if (this.session !== id) { library.close(); return }
         const owners = this.localOwners()
         try {
@@ -317,10 +419,17 @@ struct Index {
           backupAvailable = false
         }
         if (this.session !== id) { library.close(); return }
-        const saved = await selectAddress(target, this.previous, owners,
+        const saved = await selectAddress(target, prior, owners,
           (step: string) => this.session === id ? this.ask(step) : Promise.resolve('cancel'))
         if (this.session !== id || !saved) { library.close(); return }
-        this.remember(saved)
+        if (!resumed) {
+          signedIn = true
+          const nextDevice = did || (otp.trim() ? '' : deviceId)
+          await this.persistLogin(saved, prior, pass, nextDevice, library)
+          if (this.session !== id) { library.close(); return }
+        } else if (prior?.owner !== saved.owner) {
+          this.remember(saved)
+        }
         owner = saved.owner
       }
       const main = new Picks(this.ctx.filesDir)
@@ -361,11 +470,21 @@ struct Index {
       this.tab = 0
       this.reset()
       this.incoming()
+      if (!demo) this.prepareDesktop(signedIn)
       this.queue?.foreground(this.foreground)
     } catch (e) {
       library?.close()
-      if (this.session === id) this.loginError = (e as Error).message || '无法连接，请稍后重试'
-    } finally { this.signing = false }
+      if (this.session === id) {
+        this.loginError = (e as Error).message || '无法连接，请稍后重试'
+        if (automatic && !(e instanceof LoginRejectedError)) this.restoreIssue = this.loginError
+        if (!password && target && e instanceof LoginRejectedError) {
+          await this.dropSaved(this.loginError, target.host, target.account)
+        }
+      }
+    } finally {
+      this.signing = false
+      if (this.session === id && !this.restoreIssue) this.restoring = false
+    }
   }
 
   private async requestLeave(): Promise<void> {
@@ -379,6 +498,7 @@ struct Index {
   }
 
   private leave(): void {
+    const prior = this.previous
     ++this.session
     ++this.generation
     clearInterval(this.checkTimer)
@@ -407,7 +527,9 @@ struct Index {
     this.diagOpen = false
     this.diagLines = []
     clearDiag()
+    this.selectingPicks = false
     this.selected = []
+    this.recommendations = []
     this.frames = []
     this.single = []
     this.loading = false
@@ -421,10 +543,13 @@ struct Index {
       forgetBackup(this.ctx).catch(() => { this.toast('未能清除本机备份记录，请检查设备存储') })
       discard(this.ctx.filesDir + '/highlights.json')
       discard(this.ctx.filesDir + '/highlights.json.tmp')
+      this.saved = undefined
+      this.remembered = false
       this.account = ''
       this.previous = undefined
       discard(this.ctx.filesDir + '/address.json')
       discard(this.ctx.filesDir + '/address.json.tmp')
+      if (prior) { forgetLogin(prior.host, prior.account).catch(() => {}) }
     }
   }
 
@@ -531,6 +656,7 @@ struct Index {
   }
 
   private changeTab(value: number): void {
+    this.selectingPicks = false
     this.showHistory = false
     if (value === this.tab) {
       if (value === ALBUMS && (this.album.id || this.smart.kind)) this.openSmart(new SmartView())
@@ -548,14 +674,28 @@ struct Index {
     this.single = []
   }
 
+  private async prepareDesktop(signedIn: boolean): Promise<void> {
+    const book = this.book
+    const library = this.library
+    const id = this.session
+    if (!book || !library || library.demo) return
+    const active = (): boolean => id === this.session && this.connected && this.foreground
+    if (await book.syncPublished() && active()) {
+      await book.refresh(new CardSource(this.ctx.filesDir, this.ctx.cacheDir, library), active, signedIn)
+    }
+    if (id === this.session) this.recommendations = book.recommendations()
+  }
+
   private incoming(): void {
     if (!this.connected || !this.openPick || this.decision) return
     this.policyMode = ''
-    if (this.openPick === 'memories') {
+    if (this.openPick === 'memories' || this.openPick === 'curate') {
+      const curate = this.openPick === 'curate'
       this.openPick = ''
       this.settings = false
       this.dismiss()
       this.changeTab(2)
+      this.selectingPicks = curate
       return
     }
     if (this.library?.demo && !this.openPick.startsWith('d')) {
@@ -564,9 +704,11 @@ struct Index {
     }
     const key = this.openPick
     this.openPick = ''
-    const selected = this.selected.find((p: Selection) => p.key === key)
+    // A system refresh may have changed the displayed batch while we were away.
+    this.recommendations = this.book?.recommendations() ?? []
+    const selected = this.selected.concat(this.recommendations).find((p: Selection) => p.key === key)
     if (selected) this.openSelection(selected)
-    else this.toast('此精选已移除或属于其他账号')
+    else this.toast('卡片照片已更换，请返回桌面重试')
   }
 
   private async openSelection(p: Selection): Promise<void> {
@@ -597,26 +739,23 @@ struct Index {
     }
   }
 
-  private async toggle(f: Frame, quiet: boolean = false): Promise<void> {
+  private async toggle(f: Frame): Promise<void> {
     if (!this.library || !this.book || this.choosing || this.library.demo !== (f.sample > 0)) {
-      if (quiet) throw new Error('请稍后重试')
       return
     }
-    if (quiet && this.selected.some((p: Selection) => p.key === f.key())) return
     this.choosing = true
     const id = this.session
     try {
       await this.book.toggle(f, this.library)
       if (id !== this.session) return
       this.selected = this.book.items()
-      if (!quiet) this.toast(this.selected.some((p: Selection) => p.key === f.key()) ? '已加入桌面精选' : '已移出桌面精选')
+      if (!this.selectingPicks) this.toast(this.selected.some((p: Selection) => p.key === f.key()) ? '已加入精选' : '已移出精选')
     } catch (e) {
-      if (quiet) throw new Error('添加失败')
       if (this.session === id) {
         if (!this.library.demo && isSessionExpired(e)) {
           this.promptReauth('')
         } else {
-          this.toast((e as Error).message || '更新桌面精选失败')
+          this.toast((e as Error).message || '更新精选失败')
         }
       }
     }
@@ -679,14 +818,14 @@ struct Index {
         Row({ space: 10 }) {
           Image($r('app.media.logo')).width(34).height(34).borderRadius(9)
           if (this.rail() > 80) {
-            Text('映日').fontWeight(FontWeight.Bold).fontColor($r('app.color.text_primary'))
+            Text('帧藏').fontWeight(FontWeight.Bold).fontColor($r('app.color.text_primary'))
               .letterSpacing(2).fontSize(22)
           }
         }.margin({ top: 12, bottom: 20 })
       }
       this.destinations()
       Blank()
-      if (this.rail() > 80 && this.heightVp > 495) {
+      if (this.connected && this.rail() > 80 && this.heightVp > 495) {
         Text(this.library?.demo ? '离线演示' : this.transfer.automatic ? '自动备份已开启' : '已连接群晖')
           .fontSize(12).fontColor($r('app.color.text_muted')).padding(10)
       }
@@ -719,11 +858,11 @@ struct Index {
           .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         if (this.tab === ALBUMS) {
           Text(this.smart.kind ? this.smart.subtitle() : this.album.id ? this.album.subtitle() :
-            this.library?.demo ? '离线演示   /   映日' : '群晖相册')
+            this.library?.demo ? '离线演示   /   帧藏' : '群晖相册')
             .fontColor($r('app.color.text_muted')).fontSize(13)
             .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
         } else if (this.library?.demo || this.tab === 3) {
-          Text(this.library?.demo ? '离线演示   /   映日' : '仅备份到个人空间')
+          Text(this.library?.demo ? '离线演示   /   帧藏' : '仅备份到个人空间')
             .fontColor($r('app.color.text_muted')).fontSize(13)
         } else {
           Row({ space: 5 }) {
@@ -806,7 +945,7 @@ struct Index {
           this.topArea()
         }
         Column() {
-          if (this.tab === ALBUMS) {
+          if (this.connected && this.tab === ALBUMS) {
             Albums({ library: this.library, team: $albumTeam, revision: this.albumRevision, shared: $received,
               visible: !this.album.id && !this.smart.kind,
               smart: (view: SmartView) => this.openSmart(view),
@@ -821,7 +960,9 @@ struct Index {
               }, (scope: string) => scope)
             }
           }
-          if (this.tab === 3) {
+          if (!this.connected) {
+            LoadingProgress().width(32).height(32).color($r('app.color.brand_text'))
+          } else if (this.tab === 3) {
             BackupPane({ queue: this.queue, showHistory: $showHistory, albumsEnabled: this.supportsAlbums, state: this.transfer,
               targetHost: this.host, targetUser: this.account, demo: this.library?.demo ?? false })
           } else if (this.tab === 2) {
@@ -830,13 +971,16 @@ struct Index {
               frames: this.catalog,
               team: this.team,
               retrySeq: this.deskRetrySeq,
+              paused: this.active >= 0 || this.settings || this.reauth || this.choosing || this.search || !!this.decision,
               isolated: this.book?.isolated ?? false,
               picks: this.selected,
+              selecting: $selectingPicks,
+              recommendations: this.recommendations,
               pathFor: (p: Selection) => this.book?.pathFor(p) ?? '',
               open: (p: Selection) => this.openSelection(p),
               remove: (p: Selection) => this.remove(p),
               openFrame: (f: Frame) => { this.single = [f]; this.active = 0 },
-              onToggle: (f: Frame, quiet?: boolean) => this.toggle(f, quiet ?? false),
+              onToggle: (f: Frame) => this.toggle(f),
               onSessionExpired: () => this.promptReauth('desk')
             })
           } else if (this.tab === 0 && this.photoView.mode === 'year') {
@@ -859,14 +1003,25 @@ struct Index {
                 onOpen: (i: number) => this.openCell(i), onMore: () => this.load() })
             }, (n: number) => String(n))
           }
-        }.layoutWeight(1).width('100%')
+        }.layoutWeight(1).width('100%').justifyContent(this.connected ? FlexAlign.Start : FlexAlign.Center)
         if (this.tab === 0) {
           PhotoModes({ mode: this.photoView.mode, select: (mode: PhotoMode) => this.changeMode(mode) })
         }
         if (!this.folded() && !this.rail()) { this.bottomBar() }
       }.flexGrow(1).flexBasis(0).width(this.hinge.top ? '100%' : undefined)
         .height(this.hinge.top ? undefined : '100%')
-    }.width('100%').height('100%').backgroundColor($r('app.color.bg_page'))
+    }.width('100%').height('100%').backgroundColor($r('app.color.bg_page')).enabled(this.connected)
+  }
+
+  @Builder
+  connectionIssue() {
+    Column({ space: 16 }) {
+      Text('暂时无法打开相册').fontSize(21).fontWeight(FontWeight.Bold).fontColor($r('app.color.text_primary'))
+      Text(this.restoreIssue).fontSize(15).fontColor($r('app.color.text_secondary')).textAlign(TextAlign.Center)
+      Button('重试').backgroundColor($r('app.color.brand_accent')).onClick(() => this.restore())
+      Button('更改连接').backgroundColor($r('app.color.bg_chip')).fontColor($r('app.color.brand_text'))
+        .onClick(() => { this.restoreIssue = ''; this.loginError = ''; this.restoring = false })
+    }.padding(24).width('100%').constraintSize({ maxWidth: 450 }).justifyContent(FlexAlign.Center)
   }
 
   @Builder
@@ -957,17 +1112,17 @@ struct Index {
             this.toast('已清除浏览缓存和最近搜索')
           })
       }
-      this.note('浏览与备份', '浏览只读，确认备份后才会写入个人空间。不会删除或覆盖原件。浏览缓存最多 120 MiB，同一账号可复用缩略图，退出登录时清除，密码与登录会话仅在内存中使用。')
+      this.note('浏览与备份', '浏览只读，确认备份后才会写入个人空间。不会删除或覆盖原件。浏览缓存最多 120 MiB，同一账号可复用缩略图，退出登录时清除。登录凭据保存在本机系统凭据库。下次打开优先复用会话，退出登录后清除。')
       if (!this.library?.demo) {
         this.note('本机备份记录', '按当前连接保留已校验的文件版本、名称、大小、动态状态、时间和目标路径，另存最近一批手选清单供重试。不会保存图库临时授权。')
       }
-      this.note('桌面精选', '单独保留最多 24 张预览。退出登录或切换账号会清除精选，并清空桌面卡片。')
+      this.note('桌面卡片', '「精选」最多 24 张。「精彩时刻」会自动缓存个人空间缩略图，最多 10 张、共 5 MiB。退出登录或切换账号时清除，并通知桌面刷新。')
       this.note(this.library?.demo ? '退出演示' : '撤回同意与退出登录', this.library?.demo ?
-        '退出后可连接群晖。演示不会上传文件。' : '确认退出即撤回本次联网同意，并清除本机备份记录和进度、视频标记和桌面精选。下次登录可重新选择。正在发送的文件可能已写入群晖。')
+        '退出后可连接群晖。演示不会上传文件。' : '确认退出即撤回本次联网同意，并清除本机已保存的登录凭据、备份记录和进度、视频标记和精选。下次登录可重新选择。正在发送的文件可能已写入群晖。')
       Button(this.library?.demo ? '退出演示，连接群晖' : '退出登录并清除本机记录')
         .backgroundColor($r('app.color.bg_chip')).fontColor($r('app.color.brand_text')).width('100%').height(50).fontSize(15)
         .onClick(() => this.requestLeave())
-      Text('映日   0.3.0').fontSize(12).fontColor($r('app.color.text_muted'))
+      Text('帧藏   0.3.0').fontSize(12).fontColor($r('app.color.text_muted'))
     }.width('100%')
   }
 
@@ -1020,13 +1175,15 @@ struct Index {
       if (this.decision) {
         ConfirmConnection({ step: this.decision, fromIp: this.previous?.ip ?? '', toIp: this.ip.trim(),
           answer: (choice: string) => this.answer(choice) })
-      } else if (!this.connected) {
+      } else if (!this.connected && this.restoreIssue) {
+        this.connectionIssue()
+      } else if (!this.connected && !this.restoring) {
         Connect({ policyMode: $policyMode, hinge: this.hinge, host: $host, ip: $ip, account: $account, error: this.loginError, busy: this.signing,
-          layout: loginLayout(this.widthVp, this.heightVp, this.hinge),
+          layout: loginLayout(this.widthVp, this.heightVp, this.hinge), remembered: this.remembered,
           fromCard: !!this.openPick, onSignIn: (pass: string, code: string, demo: boolean) => this.connect(pass, code, demo) })
       } else {
         this.gallery()
-        if (this.search) {
+        if (this.connected && this.search) {
           Stack({ alignContent: Alignment.TopStart }) {
             Column() {
               PhotoSearch({ library: this.library, team: this.tab === ALBUMS ? this.albumTeam : this.team,
@@ -1067,6 +1224,7 @@ struct Index {
             account: this.account,
             busy: this.reauthBusy,
             error: this.reauthError,
+            remembered: this.remembered,
             onSubmit: (pass: string, code: string) => this.submitReauth(pass, code),
             onCancel: () => this.closeReauth()
           })

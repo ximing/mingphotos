@@ -290,7 +290,7 @@ test('WAL migration uses no uncommitted reads on a separate query connection', a
   const {mkdtempSync,rmSync}=await import('node:fs')
   const {tmpdir}=await import('node:os')
   const {join}=await import('node:path')
-  const root=mkdtempSync(join(tmpdir(),'mingphotos-db-'))
+  const root=mkdtempSync(join(tmpdir(),'zhencang-db-'))
   const path=join(root,'test.db')
   const writer=new Sql(path)
   writer.handle.exec('PRAGMA journal_mode=WAL')

@@ -375,7 +375,7 @@ export struct BackupPane {
             .fontColor($r('app.color.text_primary')).width('100%')
           this.hint(() => this.targetHost)
           this.hint('查重范围    个人空间')
-          this.hint('新增位置    MobileBackup/映日/年/月')
+          this.hint('新增位置    MobileBackup/帧藏/年/月')
         }.width('100%').padding(12).borderRadius(14).backgroundColor($r('app.color.bg_surface_soft'))
       }
       if (this.state.phase === 'albums') {
@@ -477,7 +477,7 @@ export struct BackupPane {
       this.hint(() => this.state.logWaiting ? this.state.logName : this.state.logName + '  ·  本机 ' + this.state.logCount + ' 条')
       if (this.state.logUpdated) { this.hint(() => '上次同步  ' + this.logTime(this.state.logUpdated)) }
     } else {
-      this.hint('在 /home/yingri 保存机型、随机编号和文件指纹。系统在卸载后保留接续编号，重装后登录原账号可自动找回。')
+      this.hint('在 /home/zhencang 保存机型、随机编号和文件指纹。系统在卸载后保留接续编号，重装后登录原账号可自动找回。')
     }
     if (this.state.logBusy) {
       LoadingProgress().width(28).height(28).color($r('app.color.brand_accent'))
@@ -598,7 +598,7 @@ export struct BackupPane {
     if (this.state.phase === 'unavailable') {
       Column({ space: 12 }) {
         Text('备份记录暂时无法读取').fontSize(18).fontWeight(FontWeight.Bold).fontColor($r('app.color.text_primary'))
-        this.hint('备份已暂停。请检查本机剩余空间后重新打开映日。浏览照片不受影响。')
+        this.hint('备份已暂停。请检查本机剩余空间后重新打开帧藏。浏览照片不受影响。')
       }.width('100%').padding(24)
     } else if (this.showHistory) {
       HistoryList({ queue: this.queue, count: this.state.historyCount, tasks: this.tasks,

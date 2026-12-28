@@ -19,22 +19,12 @@ function rotate<T>(items: T[], day: number): T[] {
   return items.slice(start).concat(items.slice(0, start))
 }
 
-// Desktop cards can only consume explicit selections. The history card stays
-// empty on a date without a match, even if the account has other favourites.
-export function cardQueue(picks: Selection[], today: Date, history: boolean): Selection[] {
-  const anniversary: Selection[] = []
-  const rest: Selection[] = []
-  for (const pick of picks) {
-    if (yearsAgo(pick.stamp, today)) anniversary.push(pick)
-    else if (!history) rest.push(pick)
-  }
-  const day = calendarDay(today)
-  return rotate(anniversary, day).concat(rotate(rest, day))
-}
-
-export class Memories {
-  today: Frame[] = []
-  history: Frame[] = []
+// Change the visible group daily without querying the NAS.
+export function momentQueue(pool: Selection[], now: Date): Selection[] {
+  const step = pool.length > 5 ? Math.min(5, pool.length - 5) : 1
+  const daily = rotate(pool, calendarDay(now) * step)
+  return daily.filter((p: Selection) => yearsAgo(p.stamp, now) > 0)
+    .concat(daily.filter((p: Selection) => !yearsAgo(p.stamp, now)))
 }
 
 // Spread shots taken on the same date through different rounds of the deck.
@@ -63,31 +53,25 @@ function shuffleDates(frames: Frame[], today: Date): Frame[] {
   return result
 }
 
-export function memories(frames: Frame[], anniversaries: Frame[], team: boolean, now: Date): Memories {
-  const result = new Memories()
-  const seen = new Set<string>()
-  const videos: Frame[] = []
-  const photos: Frame[] = []
-  const past: Frame[] = []
-  const valid = anniversaries.filter((f: Frame) => yearsAgo(f.stamp, now) > 0)
-  for (const frame of frames.concat(valid)) {
-    if (frame.team !== team || seen.has(frame.key())) continue
-    seen.add(frame.key())
-    if (yearsAgo(frame.stamp, now)) past.push(frame)
-    else if (frame.video()) videos.push(frame)
-    else photos.push(frame)
-  }
-  result.history = shuffleDates(past, now)
-  result.today = shuffleDates(photos.length ? photos : videos, now)
-  if (!result.today.length && result.history.length > 1) {
-    result.today = result.history.slice(1).concat(result.history.slice(0, 1))
-  }
-  return result
+// Only original personal timeline photos qualify. Spread bursts across
+// dates, prefer anniversaries and avoid repeating the previous batch.
+export function desktopCandidates(frames: Frame[], now: Date, previous: Selection[]): Frame[] {
+  return moments(frames.filter((f: Frame) => !f.sample), false, now, previous)
 }
 
-export function canAddPair(a: Frame | undefined, b: Frame | undefined, picks: Selection[]): boolean {
-  if (!a || !b || a.video() || b.video() || a.key() === b.key() || picks.length > 22) return false
-  const first = a.key()
-  const second = b.key()
-  return !picks.some((pick: Selection) => pick.key === first || pick.key === second)
+export function moments(frames: Frame[], team: boolean, now: Date, previous: Selection[] = []): Frame[] {
+  const seen = new Set<string>()
+  const old = new Set<string>(previous.map((p: Selection) => p.key))
+  const fresh: Frame[] = []
+  const repeat: Frame[] = []
+  const anniversaries: Frame[] = []
+  for (const f of frames) {
+    if (f.team !== team || f.sharedAlbum || f.portrait || f.video() || !Number.isSafeInteger(f.id) ||
+      f.id <= 0 || !Number.isFinite(f.stamp) || f.stamp <= 0 || seen.has(f.key())) continue
+    seen.add(f.key())
+    if (yearsAgo(f.stamp, now)) anniversaries.push(f)
+    else if (old.has(f.key())) repeat.push(f)
+    else fresh.push(f)
+  }
+  return shuffleDates(anniversaries, now).concat(shuffleDates(fresh, now), shuffleDates(repeat, now))
 }

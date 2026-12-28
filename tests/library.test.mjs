@@ -47,6 +47,9 @@ test('password and OTP use form POST. Photo, video and thumbnail URLs carry no s
   assert.equal(seen[0].params.otp_code,'001237')
   assert.equal(seen[0].params.account,'家庭')
   assert.equal(seen[0].params.session, undefined)
+  assert.equal(seen[0].params.enable_device_token,'yes')
+  assert.equal(seen[0].params.device_name,'帧藏')
+  assert.equal(seen[0].params.device_id, undefined)
   assert.equal(seen[0].url,'https://example.com:5001/webapi/entry.cgi')
   const list = await api.list(true,true,72)
   assert.equal(list.count,3)
@@ -70,6 +73,16 @@ test('password and OTP use form POST. Photo, video and thumbnail URLs carry no s
   assert.throws(()=>api.headers())
   assert.equal(seen.at(-1).params.method,'logout')
   assert.equal(seen.at(-1).params.session, undefined)
+})
+
+test('a trusted device token is sent and replaced by the token DSM returns', async () => {
+  const {api, seen} = fake([get({sid:'sess', synotoken:'nonce', did:'device-1'})])
+  assert.equal(await api.login('a','b','', 'old-device'), 'device-1')
+  assert.equal(seen[0].params.device_id, 'old-device')
+  assert.equal(seen[0].params.otp_code, undefined)
+  const broken = fake([get({sid:'sess', synotoken:'nonce', did:'bad\nid'})])
+  await assert.rejects(() => broken.api.login('a','b',''), /会话格式/)
+  assert.throws(() => broken.api.headers())
 })
 
 test('bad login, OTP and permission errors do not grant access or repeat login',async()=>{
@@ -216,7 +229,7 @@ const rcp = {
   }
 }
 const io = {
-  accessSync: fs.existsSync, mkdirSync: fs.mkdirSync, listFileSync: fs.readdirSync,
+  accessSync: fs.existsSync, statSync: fs.statSync, mkdirSync: fs.mkdirSync, listFileSync: fs.readdirSync,
   unlinkSync: fs.unlinkSync, renameSync: fs.renameSync, readTextSync:p=>fs.readFileSync(p,'utf8'),
   OpenMode:{READ_ONLY:0,CREATE:fs.constants.O_CREAT,WRITE_ONLY:fs.constants.O_WRONLY,TRUNC:fs.constants.O_TRUNC},
   openSync:(p,flags)=>({fd:fs.openSync(p,flags)}),closeSync:file=>fs.closeSync(file.fd),
@@ -226,7 +239,7 @@ const io = {
   rename:async (a,b)=>fs.renameSync(a,b),unlink:async p=>fs.unlinkSync(p),
   listFile:async p=>fs.readdirSync(p),access:async p=>fs.existsSync(p)
 }
-globalThis.mingStubs={rcp, fileIo:io,fileUri:{getUriFromPath:p=>pathToFileURL(p).href},
+globalThis.zhencangStubs={rcp, fileIo:io,fileUri:{getUriFromPath:p=>pathToFileURL(p).href},
   formBindingData:{createFormBindingData:obj=>obj}, formProvider:{updateForm:async(id,data)=>updates.set(id,data)},
   media:{LoadingRequestError:{LOADING_ERROR_SUCCESS:0,LOADING_ERROR_NO_RESOURCE:2}}}
 registerHooks({
@@ -243,7 +256,7 @@ registerHooks({
   },
   load(url,ctx,next){
     if(url==='mock:kit')return{format:'module',shortCircuit:true,source:
-      'export const { rcp,fileIo,fileUri,formBindingData,formProvider,media }=globalThis.mingStubs; export const common={}, BusinessError={}, formInfo={}'}
+      'export const { rcp,fileIo,fileUri,formBindingData,formProvider,media }=globalThis.zhencangStubs; export const common={}, BusinessError={}, formInfo={}'}
     if(url.endsWith('.ets'))return {format:'module',shortCircuit:true,
       source:stripTypeScriptTypes(fs.readFileSync(new URL(url),'utf8'))}
     return next(url,ctx)
@@ -305,7 +318,7 @@ test('actual transport and video loader support range seeking, partial writes an
 })
 
 test('on-disk cache, motion demo, widget opt-in, switching accounts and logout',async t=>{
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ming-gallery-'))
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'zhencang-gallery-'))
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
   const ctx={filesDir:root,cacheDir:root,resourceManager:{getRawFileContent:async name=>image(name)}}
   const app=new Library(ctx)
@@ -318,7 +331,7 @@ test('on-disk cache, motion demo, widget opt-in, switching accounts and logout',
   assert.deepEqual(fs.readFileSync(await app.obtain(photo,'movie')),image('tide.mp4'))
   const picks=new Picks(root)
   picks.enter('A')
-  picks.track('320',false)
+  picks.track('320',false,true)
   await assert.rejects(()=>picks.toggle(data.frames[0],app),/仅支持/)
   await picks.toggle(photo,app)
   assert.equal(updates.get('320').pick,'d3')
@@ -391,7 +404,7 @@ test('small MP4 response without range support stays in memory and is sliced for
   wire.close()
 })
 test('offline demo cannot replace desktop choices from a real account',async t=>{
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ming-gallery-'))
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'zhencang-gallery-'))
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
   const live=new Picks(root)
   live.enter('example-account')
@@ -408,7 +421,7 @@ test('offline demo cannot replace desktop choices from a real account',async t=>
 })
 
 test('date lookup uses the selected space, verifies range and rejects servers ignoring dates',async t=>{
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ming-date-'))
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'zhencang-date-'))
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
   const lib=new Library({filesDir:root,cacheDir:root},'https://example.test:5001')
   respond=()=>({statusCode:200,toJSON:()=>get({sid:'example'})})
@@ -426,7 +439,7 @@ test('date lookup uses the selected space, verifies range and rejects servers ig
 })
 
 test('video highlights survive reopen only in the original account and are not stored in demo',t=>{
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ming-marks-'))
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'zhencang-marks-'))
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
   const ctx={filesDir:root,cacheDir:root}
   const f=frameFrom(row(2,'video'),false)
@@ -450,7 +463,7 @@ test('video highlights survive reopen only in the original account and are not s
 })
 
 test('received album loads its preview, photo and movie through scoped requests on the connected NAS', async t=>{
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ming-shared-'))
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'zhencang-shared-'))
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
   const app=new Library({cacheDir:root,filesDir:root},'example.test:5001','10.0.0.2')
   const ok=data=>({statusCode:200,toJSON:()=>({success:true,data})})
@@ -954,7 +967,7 @@ test('folder, received album and smart group searches never widen to the whole s
 })
 
 test('matching album and group names keeps the receiving album flag and smart view space',async t=>{
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ming-search-'))
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'zhencang-search-'))
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
   const lib=new Library({cacheDir:root,filesDir:root})
   const shared=await searchNames(lib,'received',false,'海',0)
@@ -1010,7 +1023,7 @@ test('metadata cache coalesces reads, evicts by recency, expires after 90s and n
 })
 
 test('cached timeline results are scoped by space and media type. Refresh also discards year and date reads',async t=>{
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ming-pages-'))
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'zhencang-pages-'))
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
   const app=new Library({cacheDir:root,filesDir:root},'https://example.test')
   respond=()=>({statusCode:200,toJSON:()=>granted()})
@@ -1047,7 +1060,7 @@ test('the preview manifest rejects a different account, malformed keys, arbitrar
 })
 
 test('reopening reuses only authenticated version-matched thumbnails. Logout and explicit clear invalidate them',async t=>{
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ming-browse-'))
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'zhencang-browse-'))
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
   const ctx={cacheDir:root,filesDir:root}
   const open=async()=>{
@@ -1100,7 +1113,7 @@ test('reopening reuses only authenticated version-matched thumbnails. Logout and
 })
 
 test('switching accounts or eviction by the OS forces a cache miss and permits redownloading',async t=>{
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ming-account-'))
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'zhencang-account-'))
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
   const app=new Library({cacheDir:root,filesDir:root},'example.test')
   respond=()=>({statusCode:200,toJSON:()=>granted()})
@@ -1119,7 +1132,7 @@ test('switching accounts or eviction by the OS forces a cache miss and permits r
 })
 
 test('clearing previews cancels shared in-flight and queued thumbnails before they can refill the cache',async t=>{
-  const root=fs.mkdtempSync(path.join(os.tmpdir(),'ming-clear-'))
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'zhencang-clear-'))
   t.after(()=>fs.rmSync(root,{recursive:true,force:true}))
   const app=new Library({cacheDir:root,filesDir:root},'https://example.test')
   respond=()=>({statusCode:200,toJSON:()=>granted()})
@@ -1139,4 +1152,102 @@ test('clearing previews cancels shared in-flight and queued thumbnails before th
   assert.ok(frames.every(f=>app.peekPicture(f)===''))
   assert.equal(fs.readdirSync(path.join(root,'thumbs-v1')).length,0)
   app.close(true)
+})
+
+// Run the actual startup handlers with an in-memory vault, real Library/page cache
+// and the transport stub above. No actions can reach a real server or a device.
+async function startup(t, session, replies) {
+  const root=fs.mkdtempSync(path.join(os.tmpdir(),'zhencang-start-'))
+  const index=fs.readFileSync(new URL('../entry/src/main/ets/pages/Index.ets', import.meta.url),'utf8')
+  const methods=['syncRemembered','restore','dropSaved','persistLogin','connect'].map(name=>{
+    const start=index.search(new RegExp('^  (?:private )?(?:async )?'+name+'\\(', 'm'))
+    assert.notEqual(start,-1,name)
+    return index.slice(start,index.indexOf('\n  }',start)+4)
+  })
+  const code=stripTypeScriptTypes('export default function make(deps) {\n'+
+    'const {Library, Picks, addressFor, selectAddress, LoginRejectedError, readLogin, writeLogin, forgetLogin}=deps\n'+
+    'const albumCapable=()=>false, backupOwner=async()=>"", backupFor=async()=>({foreground(){}})\n'+
+    'return new class {\n'+methods.join('\n')+'\n}\n}')
+  const {default:make}=await import('data:text/javascript;base64,'+Buffer.from(code).toString('base64'))
+  const {addressFor,selectAddress}=await import('../entry/src/main/ets/core/Identity.ts')
+  const {LoginRejectedError}=await import('../entry/src/main/ets/core/Library.ts')
+  const credentials={password:'test', deviceId:'mock',session}
+  const writes=[]
+  const controller=make({Library,Picks,addressFor,selectAddress,LoginRejectedError,
+    readLogin:async()=>credentials, forgetLogin:async()=>writes.push('clear'),
+    writeLogin:async(host,user,pass,device,saved)=>{writes.push(saved);return true}})
+  const address=addressFor('example.test:5001','','test')
+  const start=sent.length
+  respond=()=>{
+    const reply=replies.shift()
+    return {statusCode:typeof reply==='number'?reply:200,toJSON:()=>reply}
+  }
+  let page
+  Object.assign(controller,address,{previous:address,session:0,restoring:true,connected:false,
+    ctx:{cacheDir:root,filesDir:root},localOwners:()=>[],remember(){},incoming(){},prepareDesktop(){},
+    reset(){page=this.library.page(false,false,0)}})
+  t.after(()=>{
+    clearInterval(controller.checkTimer)
+    controller.library?.close()
+    fs.rmSync(root,{recursive:true,force:true})
+  })
+  await controller.restore()
+  await page
+  const calls=()=>sent.slice(start).map(req=>new URLSearchParams(req.content).get('method'))
+  return {controller,writes,calls}
+}
+
+test('cold launch uses one live first page, no login, and ordinary close retains the session',async t=>{
+  const session={sid:'valid',token:'nonce'}
+  const {controller,calls,writes}=await startup(t,session,[get({list:book})])
+  assert.equal(controller.connected,true)
+  assert.equal(controller.restoring,false)
+  assert.deepEqual(writes,[])
+  assert.equal((await controller.library.page(false,false,0)).count,book.length)
+  assert.equal(sent.at(-1).headers.Cookie,'id=valid')
+  controller.library.close()
+  assert.equal(controller.library.api.currentSession(),undefined)
+  assert.deepEqual(calls(),['list_with_filter'])
+})
+
+test('explicit logout ends a resumed session even when the first page has no photos',async t=>{
+  const {controller,calls}=await startup(t,{sid:'valid',token:''},[get({list:[]}),get({})])
+  controller.library.close(true)
+  await wait(0)
+  assert.deepEqual(calls(),['list_with_filter','logout'])
+})
+
+test('a legacy login or an explicitly expired session signs in once and stores the renewal',async t=>{
+  for (const code of [0,106,107,119]) {
+    const expired=code?{sid:'expired',token:''}:undefined
+    const {controller,calls,writes}=await startup(t,expired,[...(code?[fail(code)]:[]),granted(),get({list:book})])
+    assert.equal(controller.connected,true)
+    assert.deepEqual(calls(),[...(code?['list_with_filter']:[]),'login','list_with_filter'])
+    assert.equal(new URLSearchParams(sent.at(-2).content).get('device_id'),'mock')
+    assert.deepEqual(writes,[{sid:'test-session',token:'test-nonce'}])
+    controller.library.close()
+  }
+})
+
+test('permissions, malformed responses and HTTP failures never trigger a password retry', async t=>{
+  for (const reply of [fail(105),fail(803),get({}),401,403,503]) {
+    const {controller,calls,writes}=await startup(t,{sid:'valid',token:''},[reply])
+    assert.equal(controller.connected,false)
+    assert.ok(controller.restoreIssue)
+    assert.equal(controller.restoring,true)
+    assert.deepEqual(calls(),['list_with_filter'])
+    assert.deepEqual(writes,[])
+  }
+})
+
+test('expired login requiring OTP shows the form, only wrong credentials drop the saved login',async t=>{
+  for (const code of [403,400]) {
+    const {controller,calls,writes}=await startup(t,{sid:'expired',token:''},[fail(119),fail(code)])
+    assert.equal(controller.connected,false)
+    assert.equal(controller.restoring,false)
+    assert.equal(controller.restoreIssue,'')
+    assert.match(controller.loginError,code===403?/验证码/:/密码/)
+    assert.deepEqual(calls(),['list_with_filter','login'])
+    assert.deepEqual(writes,code===403?[]:['clear'])
+  }
 })

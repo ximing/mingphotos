@@ -1,16 +1,18 @@
 import { common } from '@kit.AbilityKit'
 import { fileIo as fs, fileUri } from '@kit.CoreFileKit'
-import { Frame, Photos, isImage, movieOffset, sampleFrames, Batch, AlbumPage, PhotoAlbum, PAGE_SIZE } from './Library'
+import { Frame, Photos, isImage, movieOffset, sampleFrames, Batch, AlbumPage, PhotoAlbum, PAGE_SIZE,
+  SessionExpiredError } from './Library'
+import type { LoginSession } from './Library'
 import { LocalPhotos } from './Sync'
 import { SmartAlbums } from './Smart'
 import { Wire, RequestCanceledError } from './Wire'
 import type { Cancelable } from './Wire'
 import { Gallery, PhotoYear } from './Gallery'
-import { BrowseCache, previewFile, restoredPreviews } from './BrowseCache'
+import { BrowseCache, previewFile, previewKey, restoredPreviews } from './BrowseCache'
 import type { PreviewIndex, StoredPreview } from './BrowseCache'
 import { byDate } from './Dates'
 import type { TimeWindow } from './Discovery'
-import { yearsAgo, inside } from './Discovery'
+import { inside } from './Discovery'
 
 export function saveFile(path: string, bytes: ArrayBuffer | string): void {
   let file: fs.File | undefined
@@ -162,6 +164,7 @@ export class Library {
   private samplesByMonth: BrowseCache<Batch> = new BrowseCache<Batch>(120)
   private yearIndex: BrowseCache<PhotoYear[]> = new BrowseCache<PhotoYear[]>(2)
   private closed: boolean = false
+  keepSession: boolean = false
   private readonly unique: string = String(Date.now()) + '-' + String(Math.floor(Math.random() * 1e5))
   private serial: number = 0
   private cache: Map<string, string> = new Map()
@@ -371,6 +374,23 @@ export class Library {
     })
   }
 
+  // The first page is both the live DSM check and the timeline's initial data.
+  // Never open the gallery or its local previews on a cache hit from another login.
+  async resume(session: LoginSession): Promise<boolean> {
+    if (!this.api || this.closed || this.user) throw new Error('无法恢复连接')
+    this.invalidatePages()
+    this.api.useSession(session)
+    try {
+      await this.page(false, false, 0)
+      this.keepSession = true
+      return true
+    } catch (err) {
+      this.api.clearSession()
+      if (err instanceof SessionExpiredError) return false
+      throw err as Error
+    }
+  }
+
   close(forget: boolean = false): void {
     if (this.closed) return
     if (forget) this.clearPreviews()
@@ -409,9 +429,12 @@ export class Library {
       if (!files[i].startsWith(this.previewDir + '/')) discardAsync(files[i])
     }
     const session = this.wire
-    if (this.api) {
+    if (this.api && (forget || !this.keepSession)) {
       this.api.logout().catch(() => {}).finally(() => session?.close())
-    } else session?.close()
+    } else {
+      this.api?.clearSession()
+      session?.close()
+    }
   }
 
   async page(team: boolean, videos: boolean, offset: number, id: number = 0): Promise<Batch> {
@@ -482,19 +505,9 @@ export class Library {
     return b
   }
 
-  async history(team: boolean): Promise<Frame[]> {
-    const ranges = yearsAgo(new Date())
-    const page = await this.dates(team, ranges)
-    return page.frames
-  }
-
-  private cacheKey(f: Frame, size: string): string {
-    return f.sharedAlbum + ':' + f.key() + ':' + f.unitId + ':' + f.cache + ':' + size
-  }
-
   peekPicture(f: Frame, size: string = 'sm'): string {
     if (this.closed) return ''
-    const k = this.cacheKey(f, size)
+    const k = previewKey(f, size)
     const file = this.cache.get(k)
     if (!file) return ''
     if (!exists(file)) {
@@ -553,7 +566,7 @@ export class Library {
         cancel: (): void => {}
       }
     }
-    const k = this.cacheKey(f, size)
+    const k = previewKey(f, size)
     const file = this.cache.get(k)
     if (file && exists(file)) {
       this.cache.delete(k)

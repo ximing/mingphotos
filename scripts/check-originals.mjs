@@ -48,7 +48,7 @@ export function checkSource(file, text) {
     !code.includes('attrs.set(asset.Tag.IS_PERSISTENT, true)'))) reject('请核对本机接续编号的存储范围')
   const upload = file === 'core/Upload.ts'
   const records = file === 'core/RecordFiles.ets'
-  if (file === 'core/Recovery.ts' && !/^export const recordRoot = '\/home\/yingri'\s*$/m.test(code)) {
+  if (file === 'core/Recovery.ts' && !/^export const recordRoot = '\/home\/zhencang'\s*$/m.test(code)) {
     reject('设备记录目录已改变')
   }
   for (const [api] of code.matchAll(/\bSYNO\.[\w.]+/gi)) {
@@ -69,15 +69,18 @@ export function checkSource(file, text) {
 
   // Keep the reviewed fields together and pass them directly to send().
   // Ignore whitespace between tokens, preserving literal values.
-  // ConflictResolution applies only to the app's local recovery slot.
-  let rest = file === 'core/DeviceBinding.ets' ?
+  // Only the two local Asset Store writers may replace their own entry.
+  if (file === 'core/VaultStore.ets' && !code.includes('attrs.set(asset.Tag.SYNC_TYPE, asset.SyncType.NEVER)')) {
+    reject('登录凭据仅限本机使用')
+  }
+  let rest = file === 'core/DeviceBinding.ets' || file === 'core/VaultStore.ets' ?
     code.replace('attrs.set(asset.Tag.CONFLICT_RESOLUTION, asset.ConflictResolution.OVERWRITE)', '') : code
   if (upload) {
     const form = /const\s+fields\s*:[^={]+=\s*\{([^{}]+)\}\s*const\s+reply\s*=\s*await\s+station\.send\(\s*fields\s*,\s*target\s*\)/
     const args = form.exec(code)?.[1].replace(/'[^']*'|\s+/g, token => token.trim())
     const allowed = "api:'SYNO.FileStation.Upload',version:'2',method:'upload'," +
       "path:folder,create_parents:'true',overwrite:'false',mtime:String(takenMs),crtime:String(takenMs)"
-    if (args !== allowed || !/\bBACKUP_ROOT\s*=\s*'\/home\/Photos\/MobileBackup\/映日'(?!\s*\+)/.test(code)) {
+    if (args !== allowed || !/\bBACKUP_ROOT\s*=\s*'\/home\/Photos\/MobileBackup\/帧藏'(?!\s*\+)/.test(code)) {
       reject('原件上传目录或防覆盖参数已改变')
     }
     rest = code.replace(form, '')

@@ -1,6 +1,6 @@
 // The upload endpoint is the DSM File Station v2 API. Only a photo or movie
 // basename is supplied by the caller. Never accept a remote path or overwrite.
-export const BACKUP_ROOT = '/home/Photos/MobileBackup/映日'
+export const BACKUP_ROOT = '/home/Photos/MobileBackup/帧藏'
 
 export interface UploadResult {
   remote: string

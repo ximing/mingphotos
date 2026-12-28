@@ -52,7 +52,7 @@ export class PersonalRecords implements RecordFiles {
   newId(): string {
     const model = (deviceInfo.marketName || deviceInfo.productModel || 'HarmonyOS')
       .replace(/[^a-zA-Z0-9]+/g, '_').slice(0,32).replace(/^_+|_+$/g, '') || 'HarmonyOS'
-    return 'yr-' + model + '-' + util.generateRandomUUID().replace(/-/g, '').toLowerCase()
+    return 'zc-' + model + '-' + util.generateRandomUUID().replace(/-/g, '').toLowerCase()
   }
 
   private async list(path: string, active: () => boolean, allowEmpty: boolean = false): Promise<LogItem[]> {
@@ -101,7 +101,7 @@ export class PersonalRecords implements RecordFiles {
   async parts(id: string, active: () => boolean, allowEmpty: boolean = false): Promise<string[]> {
     const names: string[] = []
     for (const item of await this.list(folder(id), active, allowEmpty)) {
-      if (!/^yr[0-9]+-/.test(item.name)) continue
+      if (!/^zc[0-9]+-/.test(item.name)) continue
       if (item.isdir !== false || !validPart(item.name) || (item.additional?.size ?? 0) > maxRecordBytes) {
         throw new Error('发现不完整的群晖记录')
       }
@@ -127,9 +127,9 @@ export class PersonalRecords implements RecordFiles {
 
   async put(id: string, bytes: Uint8Array, time: number): Promise<void> {
     const path = folder(id)
-    const name = 'yr1-' + time + '-' + digest(bytes) + '.dat'
+    const name = 'zc1-' + time + '-' + digest(bytes) + '.dat'
     if (!validPart(name) || bytes.length > maxRecordBytes) throw new Error('记录文件格式错误')
-    const temp = this.cache + '/yr-log-' + util.generateRandomUUID() + '.dat'
+    const temp = this.cache + '/zc-log-' + util.generateRandomUUID() + '.dat'
     const out = fs.openSync(temp, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.NOFOLLOW)
     try {
       try {

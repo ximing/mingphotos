@@ -54,7 +54,7 @@ test('only the device log adapter can add a non-overwriting record in the person
     ['const reply = await station.send', "fields.path = '/photo'; const reply = await station.send"]
   ]) assert.throws(() => checkSource(file, source(file).replace(before, after)), /覆盖|上传/, after)
   const config = 'core/Recovery.ts'
-  assert.throws(() => checkSource(config, source(config).replace('/home/yingri', '/photo')), /目录/)
+  assert.throws(() => checkSource(config, source(config).replace('/home/zhencang', '/photo')), /目录/)
   assert.throws(() => checkSource('core/New.ets', "api: 'SYNO.FileStation.Download'"), /NAS/)
 })
 
@@ -84,7 +84,7 @@ test('reject gallery writes, deletion, media URI mutations and extra permissions
 
 const hash = (bytes, algorithm = 'sha256') => createHash(algorithm).update(bytes).digest('hex')
 const when = new Date(2026, 10, 19, 12).getTime()
-const folder = '/home/Photos/MobileBackup/映日/2026/11'
+const folder = '/home/Photos/MobileBackup/帧藏/2026/11'
 
 // 100 names, 10 distinct byte sequences per name, all of equal length.
 // The station has no overwrite path and keeps its copy separate from the input.

@@ -68,7 +68,7 @@ export function verifiedRow(value: BackupRow): BackupRow | undefined {
   for (const target of row.targets) {
     // An old receipt has no checksum and is valid only in the original export tree.
     if ((!row.checksum || !row.verifiedAt) &&
-      !/^\/home\/Photos\/MobileBackup\/映日\/\d{4}\/(0[1-9]|1[0-2])\/[^/\\\x00-\x1f]+$/.test(target)) return undefined
+      !/^\/home\/Photos\/MobileBackup\/帧藏\/\d{4}\/(0[1-9]|1[0-2])\/[^/\\\x00-\x1f]+$/.test(target)) return undefined
   }
   if (row.moving && row.targets[0].slice(0, row.targets[0].lastIndexOf('/')) !==
     row.targets[1].slice(0, row.targets[1].lastIndexOf('/'))) return undefined
@@ -587,7 +587,7 @@ export class BackupQueue {
       if (log.waiting.enabled && !this.attemptedBinding && this.visible) {
         if (this.mayLog()) this.manageLog('resume')
         else {
-          log.notice = '等待 Wi-Fi，连接后回到映日即可接续。'
+          log.notice = '等待 Wi-Fi，连接后回到帧藏即可接续。'
           this.show()
         }
       }
@@ -603,7 +603,7 @@ export class BackupQueue {
     else if (this.alive && this.blocked && this.visible && this.view.phase === 'paused' &&
       (!this.cfg.wifi || this.port.wireless())) this.run()
     else if (this.free() && this.cfg.automatic && this.cfg.wifi && !this.port.wireless()) {
-      this.view.message = '等待 Wi-Fi，连接后回到映日即可继续'
+      this.view.message = '等待 Wi-Fi，连接后回到帧藏即可继续'
       this.show()
     }
   }
@@ -987,7 +987,7 @@ export class BackupQueue {
       this.view.phase = 'paused'
       this.view.message = this.closingAuto ? '关闭设置未保存，请检查存储空间，再次关闭。' :
         this.pausing ? '备份已暂停' :
-        !this.visible ? '已切到后台，回到映日继续' : '等待 Wi-Fi'
+        !this.visible ? '已切到后台，回到帧藏继续' : '等待 Wi-Fi'
       this.show()
       return true
     }

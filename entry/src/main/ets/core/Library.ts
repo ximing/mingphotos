@@ -303,6 +303,7 @@ interface DsmError { code: number }
 export interface ResultData {
   sid?: string
   synotoken?: string
+  did?: string
   list?: PhotoRow[]
   album?: AlbumRow
   id?: number
@@ -340,6 +341,15 @@ export function isSessionExpired(err: unknown): boolean {
   return err instanceof SessionExpiredError || (err instanceof Error && err.message.includes('会话已失效'))
 }
 
+export class LoginRejectedError extends Error {
+  constructor(code: number) { super(explain(code, true)) }
+}
+
+export interface LoginSession {
+  sid: string
+  token: string
+}
+
 export const PAGE_SIZE = 72
 export class Photos {
   private sid: string = ''
@@ -352,6 +362,24 @@ export class Photos {
     this.wire = wire
   }
 
+  currentSession(): LoginSession | undefined {
+    if (!this.sid) return undefined
+    return { sid: this.sid, token: this.token }
+  }
+
+  useSession(session: LoginSession): void {
+    if (typeof session.sid !== 'string' || !session.sid || typeof session.token !== 'string' ||
+      /[\u0000-\u001f\u007f;]/.test(session.sid + session.token)) throw new Error('群晖返回的会话格式异常')
+    this.sid = session.sid
+    this.token = session.token
+  }
+
+  clearSession(): void {
+    this.sid = ''
+    this.token = ''
+    this.invitations.clear()
+  }
+
   headers(): Record<string, string> {
     if (!this.sid) throw new Error('请先连接群晖')
     const h: Record<string, string> = { 'Cookie': 'id=' + this.sid }
@@ -359,30 +387,35 @@ export class Photos {
     return h
   }
 
-  async login(account: string, password: string, otp: string): Promise<void> {
+  async login(account: string, password: string, otp: string, deviceId: string = ''): Promise<string> {
     if (!account.trim() || !password) throw new Error('请输入账号和密码')
     // Use the default DSM session on both login and logout. A custom
     // SynologyPhotos session can return 402 for an authorized local user.
+    // device_id is the trusted-device token from an earlier login, so a
+    // later sign-in can skip the one-time code. The password is still required.
     const args: Record<string, string> = {
       api: 'SYNO.API.Auth', version: '6', method: 'login', account: account.trim(),
-      passwd: password, format: 'sid', enable_syno_token: 'yes'
+      passwd: password, format: 'sid', enable_syno_token: 'yes',
+      enable_device_token: 'yes', device_name: '帧藏'
     }
+    const trusted = deviceId.trim()
+    if (trusted) args['device_id'] = trusted
     if (otp.trim()) args['otp_code'] = otp.trim()
     const result = await this.wire.post(this.url, {}, form(args))
     const sid = result.data?.sid
-    if (!result.success || !sid) throw new Error(explain(result.error?.code ?? 0, true))
+    if (!result.success) throw new LoginRejectedError(result.error?.code ?? 0)
+    if (!sid) throw new Error('群晖返回的会话格式异常')
     const token = result.data?.synotoken ?? ''
-    if (/[\r\n;]/.test(sid + token)) throw new Error('群晖返回的会话格式异常')
-    this.sid = sid
-    this.token = token
+    const did = result.data?.did ?? ''
+    if (typeof did !== 'string' || /[\u0000-\u001f\u007f;]/.test(did)) throw new Error('群晖返回的会话格式异常')
+    this.useSession({ sid: sid, token: token })
+    return did
   }
 
   async logout(): Promise<void> {
     if (!this.sid) return
     const h = this.headers()
-    this.sid = ''
-    this.token = ''
-    this.invitations.clear()
+    this.clearSession()
     const body = form({api: 'SYNO.API.Auth', method: 'logout', version: '6'})
     await this.wire.post(this.url, h, body)
   }

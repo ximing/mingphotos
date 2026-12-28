@@ -7,7 +7,7 @@ import type { BindingStore, SavedBinding } from './Recovery'
 
 // Independent of login credentials. One active connection, as in the RDB.
 // Keep the original directory name even if a system update changes the model.
-const alias = 'yingri.backup.device.v1'
+const alias = 'zhencang.backup.device.v1'
 let changing: Promise<void> = Promise.resolve()
 
 interface StoredBinding extends SavedBinding {

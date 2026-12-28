@@ -14,7 +14,7 @@ function fixture() {
       const q = Object.fromEntries(new URLSearchParams(body))
       wire.calls.push(q.method)
       if (q.method === 'login') {
-        assert.equal(q.account,'mingphotos_test')
+        assert.equal(q.account,'zhencang_test')
         assert.equal(q.session,undefined)
         assert.equal(q.passwd,'local-only')
         assert.equal(q.otp_code,wire.otp || undefined)
@@ -46,7 +46,7 @@ function fixture() {
     async upload(headers, fields, file) {
       assert.equal(headers.Cookie,'id=session-in-memory')
       assert.equal(fields.overwrite,'false')
-      assert.match(fields.path,/^\/home\/Photos\/MobileBackup\/映日\/\d{4}\/\d{2}$/)
+      assert.match(fields.path,/^\/home\/Photos\/MobileBackup\/帧藏\/\d{4}\/\d{2}$/)
       const path = fields.path+'/'+file.target
       assert(!stored.has(path))
       wire.writes.push(file.target)

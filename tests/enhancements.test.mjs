@@ -37,7 +37,7 @@ function makeQueue(source, config = new BackupConfig()) {
       const key = file.hash.slice(2)
       if (h.failKeys.has(key)) throw new Error('模拟坏文件导出失败')
       progress(file.size)
-      if (verified) verified('/home/Photos/MobileBackup/映日/2026/05/' + file.name)
+      if (verified) verified('/home/Photos/MobileBackup/帧藏/2026/05/' + file.name)
       return false
     }
   }
@@ -194,7 +194,7 @@ test('FormKit form_config removes deprecated colorMode and Picks closes FDs dete
   let closedCount = 0
   let finishUpdate
   const io = {
-    accessSync: fs.existsSync, mkdirSync: fs.mkdirSync, listFileSync: fs.readdirSync,
+    accessSync: fs.existsSync, statSync: fs.statSync, mkdirSync: fs.mkdirSync, listFileSync: fs.readdirSync,
     unlinkSync: fs.unlinkSync, renameSync: fs.renameSync, readTextSync: p => fs.readFileSync(p, 'utf8'),
     OpenMode: { READ_ONLY: fs.constants.O_RDONLY },
     openSync: (p, flags) => {
@@ -209,7 +209,7 @@ test('FormKit form_config removes deprecated colorMode and Picks closes FDs dete
       fs.closeSync(file.fd)
     }
   }
-  globalThis.mingEnhancementKit = {
+  globalThis.zhencangEnhancementKit = {
     fileIo: io,
     FormExtensionAbility: class {},
     formInfo: { FormParam: { IDENTITY_KEY: 'id', NAME_KEY: 'name', TEMPORARY_KEY: 'temp' } },
@@ -225,9 +225,9 @@ test('FormKit form_config removes deprecated colorMode and Picks closes FDs dete
   }
   registerHooks({
     resolve(spec, ctx, next) {
-      if (spec.startsWith('@kit.') || spec === '../core/Media') return { url: 'mock:enh-widget', shortCircuit: true }
+      if (spec.startsWith('@kit.') || ['../core/Media','../core/Wire','../core/VaultStore'].includes(spec)) return { url: 'mock:enh-widget', shortCircuit: true }
       if (spec.startsWith('.') && !path.extname(spec)) {
-        const ext = spec === './Picks' ? '.ets' : '.ts'
+        const ext = ['./Picks','./Recommendations','./CardSource'].includes(spec) ? '.ets' : '.ts'
         return { url: new URL(spec + ext, ctx.parentURL).href, shortCircuit: true }
       }
       return next(spec, ctx)
@@ -235,7 +235,7 @@ test('FormKit form_config removes deprecated colorMode and Picks closes FDs dete
     load(url, ctx, next) {
       if (url === 'mock:enh-widget') return {
         format: 'module', shortCircuit: true,
-        source: 'export const { fileIo, FormExtensionAbility, formInfo, formBindingData, formProvider, saveFile, discard, saveFileAsync, discardAsync } = globalThis.mingEnhancementKit; export const Library = {}, Want = {}'
+        source: 'export const { fileIo, FormExtensionAbility, formInfo, formBindingData, formProvider, saveFile, discard, saveFileAsync, discardAsync } = globalThis.zhencangEnhancementKit; export const Library = {}, Want = {}, Wire = class {}, readLogin = async()=>undefined'
       }
       if (url.endsWith('.ets')) return {
         format: 'module', shortCircuit: true,
@@ -248,7 +248,7 @@ test('FormKit form_config removes deprecated colorMode and Picks closes FDs dete
   const { Picks } = await import('../entry/src/main/ets/widget/Picks.ets')
   const { default: MomentForm } = await import('../entry/src/main/ets/widget/MomentForm.ets')
   const { Frame } = await import('../entry/src/main/ets/core/Library.ts')
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ming-enh-'))
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'zhencang-enh-'))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
 
   const book = new Picks(root)
@@ -259,7 +259,7 @@ test('FormKit form_config removes deprecated colorMode and Picks closes FDs dete
 
   const form = new MomentForm()
   form.context = { filesDir: root }
-  form.onAddForm({ parameters: { id: '50', name: 'MemoryCard' } })
+  form.onAddForm({ parameters: { id: '50', name: 'HistoryCard' } })
   assert.equal(openFds.size, 1, 'onAddForm should keep FD open until lifecycle closes it')
 
   form.onUpdateForm('50')
@@ -271,7 +271,7 @@ test('FormKit form_config removes deprecated colorMode and Picks closes FDs dete
   assert.equal(openFds.size, 0, 'pushForm finally must close FD once updateForm settles')
   assert.equal(closedCount, 2)
 
-  form.onAddForm({ parameters: { id: '51', name: 'MemoryCard' } })
+  form.onAddForm({ parameters: { id: '51', name: 'HistoryCard' } })
   assert.equal(openFds.size, 1)
   form.onStop()
   assert.equal(openFds.size, 0, 'onStop must close all remaining addFds')

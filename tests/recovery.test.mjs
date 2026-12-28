@@ -11,9 +11,9 @@ registerHooks({ resolve(spec,ctx,next) { return next(spec === './Queue' ? './Que
 const {BackupCatalog} = await import('../entry/src/main/ets/core/Catalog.ts')
 const active = () => true
 const hex = n => n.toString(16).padStart(64,'0')
-const id = 'yr-Mate_80-' + '1'.repeat(32)
-const other = 'yr-Mate_80-' + '2'.repeat(32)
-const part = n => 'yr1-1798300000000-' + hex(n) + '.dat'
+const id = 'zc-Mate_80-' + '1'.repeat(32)
+const other = 'zc-Mate_80-' + '2'.repeat(32)
+const part = n => 'zc1-1798300000000-' + hex(n) + '.dat'
 const file = n => ({name:'photo.jpg',path:'/private/local',size:7,hash:hex(n)})
 const asset = (n, moving=false) => ({
   key:hex(n),uri:'file://media/Photo/'+n,name:'photo.jpg',size:7,isMoving:moving,video:false,stamp:1712345678
