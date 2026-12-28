@@ -42,12 +42,13 @@ function sameTime(stamp: number, remote: number): boolean {
 }
 
 // A small incremental batch generally needs only today's index, across all
-// directories. A motion clip can have a different date from its still.
+// directories. For motion photos the still locates the folder. The sibling
+// clip is checked by path even if it has a different capture date.
 function candidateDays(items: AssetRef[]): TimeWindow[] {
   const days = new Set<number>()
   const ranges: TimeWindow[] = []
   for (const item of items) {
-    if (item.isMoving || !Number.isSafeInteger(item.stamp) || item.stamp <= 0) return []
+    if (!Number.isSafeInteger(item.stamp) || item.stamp <= 0) return []
     const shifted = item.stamp - new Date(item.stamp * 1000).getTimezoneOffset() * 60
     for (const second of [item.stamp, shifted]) {
       const start = Math.floor(second / 86400) * 86400
@@ -78,7 +79,9 @@ export class SpaceIndex {
   private store?: CandidateStore
   private hints?: SpaceIndex
   private proceed?: (n: number) => boolean
-  private cached: Set<string> = new Set()
+  private cached: Map<string, AssetRef> = new Map()
+  private refreshed?: SpaceIndex
+  private byDate: boolean = false
 
   constructor(source: PhotoSource, store?: CandidateStore) {
     this.source = source
@@ -112,7 +115,7 @@ export class SpaceIndex {
     for (const item of items) {
       const matches = hints.rows.get(item.name)
       if (matches?.some((r: PhotoRow) => sameTime(item.stamp, r.time) && (!item.size || r.filesize === item.size))) {
-        this.cached.add(item.key)
+        this.cached.set(item.key, item)
       } else missing.push(item)
     }
     return missing
@@ -121,6 +124,8 @@ export class SpaceIndex {
   release(): void {
     this.ready = false
     this.hints = undefined
+    this.refreshed = undefined
+    this.byDate = false
     this.proceed = undefined
     this.cached.clear()
     this.rows.clear()
@@ -138,7 +143,17 @@ export class SpaceIndex {
       this.ready = proceed(0)
       return this.ready
     }
-    return this.refresh(missing, proceed)
+    // Include cached names already covered by the same listing. A full
+    // listing covers all of them, including any that have since moved.
+    const ranges = candidateDays(missing)
+    const covered: AssetRef[] = []
+    for (const item of this.cached.values()) {
+      const days = candidateDays([item])
+      if (!ranges.length || (days.length && days.every((d: TimeWindow) =>
+        ranges.some((r: TimeWindow) => r.start_time === d.start_time)))) covered.push(item)
+    }
+    for (const item of covered) this.cached.delete(item.key)
+    return this.refresh(missing.concat(covered), proceed)
   }
 
   private async refresh(items: AssetRef[], proceed: (n: number) => boolean): Promise<boolean> {
@@ -151,6 +166,7 @@ export class SpaceIndex {
       if (item.isMoving) wanted.add(item.name.slice(0, item.name.lastIndexOf('.')) + '.mp4')
     }
     const ranges = candidateDays(items)
+    this.byDate = ranges.length > 0
     let offset = 0
     const seen = new Set<number>()
     while (wanted.size) {
@@ -199,20 +215,24 @@ export class SpaceIndex {
       throw new Error('所选原件与导出文件不一致')
     }
     if (this.hints && this.cached.has(item.key)) {
-      // The folder is resolved live. If the old folder has disappeared, or
-      // its content differs, refresh the index before considering any upload.
-      let staleFolder = false
-      const copy = await this.hints.match(item, files, verify, () => { staleFolder = true })
-      if (copy && !staleFolder) return copy
-      const fresh = new SpaceIndex(this.source, this.store)
-      if (!this.proceed || !await fresh.refresh([item], this.proceed)) throw new Error('核对已中断，未上传')
-      return fresh.match(item, files, verify)
+      // Refresh all outstanding hints once. A moved album must not cause
+      // one fresh traversal of the same personal space per stale file.
+      if (!this.refreshed) {
+        const copy = await this.hints.match(item, files, verify, true)
+        if (copy) return copy
+        const fresh = new SpaceIndex(this.source, this.store)
+        if (!this.proceed || !await fresh.refresh(Array.from(this.cached.values()), this.proceed)) {
+          throw new Error('核对已中断，未上传')
+        }
+        this.refreshed = fresh
+      }
+      return this.refreshed.match(item, files, verify)
     }
     return this.match(item, files, verify)
   }
 
   private async match(item: AssetRef, files: AssetFile[],
-    verify: (file: AssetFile, path: string) => Promise<string>, stale?: () => void): Promise<VerifiedCopy | undefined> {
+    verify: (file: AssetFile, path: string) => Promise<string>, hint: boolean = false): Promise<VerifiedCopy | undefined> {
     const first = files[0]
     const clip = files[1]
     for (const row of this.rows.get(first.name) ?? []) {
@@ -220,8 +240,7 @@ export class SpaceIndex {
       let path: string
       try { path = await this.location(row) }
       catch (err) {
-        if (!stale) throw err as Error
-        stale()
+        if (!hint) throw err as Error
         return undefined
       }
       const checksum = await verify(first, path)
@@ -229,14 +248,16 @@ export class SpaceIndex {
       const targets = [path]
       if (item.isMoving) {
         // A photo and a clip in different directories are not a pair.
+        let checked = false
         for (const video of this.rows.get(clip.name) ?? []) {
           if (video.folder_id !== row.folder_id || video.filesize !== clip.size || video.type !== 'video') continue
           const companion = await this.location(video)
+          checked = true
           if (await verify(clip, companion)) { targets.push(companion); break }
         }
         // Synology may expose only the grouped live row in its timeline.
         // The companion must still exist and pass an independent file check.
-        if (targets.length === 1 && row.type === 'live') {
+        if (!checked && (row.type === 'live' || this.byDate)) {
           const sibling = personalFile(path.slice('/home/Photos'.length, path.lastIndexOf('/')) || '/', clip.name)
           if (await verify(clip, sibling)) targets.push(sibling)
         }
@@ -265,6 +286,7 @@ class LocalCopy {
 // currently authorized scan never revives a picker URI from an earlier run.
 export class LocalPhotos {
   private copies: Map<string, Map<string, LocalCopy>> = new Map()
+  private recent: Map<string, string> = new Map()
   read?: (ref: AssetRef) => Promise<string>
   folder?: (id: number) => Promise<string>
   verify?: (path: string, size: number, checksum: string) => Promise<boolean>
@@ -277,6 +299,18 @@ export class LocalPhotos {
     const entries = this.copies.get(name) ?? new Map<string, LocalCopy>()
     entries.set(path, new LocalCopy(ref, copy))
     this.copies.set(name, entries)
+    this.recent.delete(path)
+    this.recent.set(path, name)
+    if (this.recent.size > 512) {
+      const oldest = this.recent.keys().next().value as string
+      const label = this.recent.get(oldest)
+      this.recent.delete(oldest)
+      if (label) {
+        const group = this.copies.get(label)
+        group?.delete(oldest)
+        if (!group?.size) this.copies.delete(label)
+      }
+    }
   }
 
   forget(ref: AssetRef, path: string): void {
@@ -284,6 +318,7 @@ export class LocalPhotos {
     const entries = this.copies.get(name)
     if (entries?.get(path)?.ref.key !== ref.key) return
     entries.delete(path)
+    this.recent.delete(path)
     if (!entries.size) this.copies.delete(name)
   }
 
@@ -313,5 +348,5 @@ export class LocalPhotos {
     } catch (_) { return '' }
   }
 
-  clear(): void { this.copies.clear() }
+  clear(): void { this.copies.clear(); this.recent.clear() }
 }

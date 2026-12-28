@@ -22,7 +22,10 @@ const columns = revision + ',name,bytes,moving,status,targets,checked,lower(hex(
 const fields = 'rev,name,bytes,moving,status,targets,checked,digest,version,pass,directory'
 const visible = "status IN ('saved','skipped')"
 const match = ' AND instr(lower(name),lower(?)) > 0'
-const writeReceipt = 'INSERT INTO receipts (' + fields + ') VALUES (?,?,?,?,?,?,?,?,?,?,?) ' +
+// Resolve the directory on the writer. A WAL reader cannot see directory
+// rows inserted by the migration until the transaction has committed.
+const writeReceipt = 'INSERT INTO receipts (' + fields + ') VALUES (?,?,?,?,?,?,?,?,?,?,' +
+  'coalesce((SELECT id FROM directories WHERE path=?),0)) ' +
   'ON CONFLICT(rev) DO UPDATE SET name=excluded.name,bytes=excluded.bytes,moving=excluded.moving,' +
   'status=excluded.status,targets=excluded.targets,checked=excluded.checked,digest=excluded.digest,' +
   'version=excluded.version,pass=excluded.pass,directory=excluded.directory'
@@ -80,7 +83,6 @@ export class BackupCatalog implements BackupHistory, HistoryIndex, CandidateStor
   private db: CatalogSql
   private owner: string = ''
   private lastPath: string = ''
-  private lastDirectory: number = 0
   total: number = 0
   get index(): HistoryIndex { return this }
 
@@ -178,7 +180,7 @@ export class BackupCatalog implements BackupHistory, HistoryIndex, CandidateStor
     }
     this.db.begin()
     try {
-      if (resetAlbum) this.db.run('DELETE FROM membership', [])
+      if (resetAlbum) this.db.run('DELETE FROM membership WHERE excluded=1', [])
       this.flags(cfg.baseline, true)
       this.settings(cfg)
       this.db.commit()
@@ -189,16 +191,15 @@ export class BackupCatalog implements BackupHistory, HistoryIndex, CandidateStor
   }
 
   private write(row: BackupRow): void {
-    let directory = 0
+    let directory = ''
     let targets = ''
     if (row.targets.length) {
       const path = row.targets[0].slice(0, row.targets[0].lastIndexOf('/'))
       if (path !== this.lastPath) {
         this.db.run('INSERT OR IGNORE INTO directories (path) VALUES (?)', [path])
-        this.lastDirectory = Number(this.db.rows('SELECT id FROM directories WHERE path=?', [path])[0][0])
         this.lastPath = path
       }
-      directory = this.lastDirectory
+      directory = path
       const names = row.targets.map((file: string) => file.slice(path.length + 1))
       if (names.length !== 1 || names[0] !== row.name) targets = JSON.stringify(names)
     }
@@ -215,15 +216,23 @@ export class BackupCatalog implements BackupHistory, HistoryIndex, CandidateStor
     this.total += (valid.status === 'missing' ? 0 : 1) - before
   }
 
-  lookup(keys: string[]): HistoryBatch {
+  lookup(keys: string[], compact: boolean = false): HistoryBatch {
     const result = new HistoryBatch()
     if (!keys.length) return result
     const args = keys.map(storedKey)
     const clause = ' WHERE rev IN (' + placeholders(keys.length) + ')'
-    for (const data of this.db.rows('SELECT ' + columns + ' FROM receipts' + clause, args)) {
-      const row = receipt(data)
-      if (row.status === 'missing') result.missing.add(row.key)
-      else result.records.set(row.key, row)
+    if (compact) {
+      // A revision includes the URI, name, modification time, size and media
+      // flags. Even a confirmed absence protects a previously backed-up version.
+      for (const key of this.db.rows('SELECT ' + revision + ' FROM receipts' + clause, args)) {
+        result.covered.add(key[0])
+      }
+    } else {
+      for (const data of this.db.rows('SELECT ' + columns + ' FROM receipts' + clause, args)) {
+        const row = receipt(data)
+        if (row.status === 'missing') result.missing.add(row.key)
+        else result.records.set(row.key, row)
+      }
     }
     for (const pair of this.db.rows('SELECT ' + revision + ',excluded FROM membership' + clause, args)) {
       if (pair[1] === '1') result.excluded.add(pair[0])

@@ -32,12 +32,11 @@ function station(bytes = sample, files = new Map()) {
       if (params.method === 'getinfo') {
         assert.equal(params.api, 'SYNO.FileStation.List')
         const paths = JSON.parse(params.path)
-        assert.equal(paths.length, 1)
-        const p = paths[0]
+        assert.ok(paths.length === 1 || paths.length === 2)
         assert.equal(params.additional, '["size"]')
-        return ok({ files: [files.has(p)
+        return ok({ files: paths.map(p => files.has(p)
           ? { path: p, isdir: false, additional: { size: files.get(p).length } }
-          : { code: 408, path: p }] })
+          : { code: 408, path: p }).reverse() })
       }
       assert.equal(params.api, 'SYNO.FileStation.MD5')
       if (params.method === 'start') {
@@ -82,6 +81,21 @@ test('personal Photos only, capture month in local time and no untrusted path in
   assert.equal(result.verified, true)
   assert.equal(result.skipped, false)
   assert.deepEqual(s.files.get(result.remote), sample)
+})
+
+test('a free original name never hides an existing conflict copy, with one metadata call', async () => {
+  const s = station()
+  const original = folder + '/IMG_01.jpg'
+  s.files.set(original,other)
+  const saved = await submit(s)
+  s.files.delete(original)
+  s.lookups.length = 0
+  const again = await submit(s)
+  assert.equal(again.remote,saved.remote)
+  assert.equal(again.skipped,true)
+  assert.deepEqual(s.writes,[saved.remote])
+  assert.equal(s.lookups.filter(q=>q.method==='getinfo').length,1)
+  assert.deepEqual(JSON.parse(s.lookups[0].path),[original,saved.remote])
 })
 
 test('different content at same name and size gets a stable suffix, retry verifies both', async () => {

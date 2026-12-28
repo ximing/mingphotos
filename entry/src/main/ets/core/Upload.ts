@@ -87,29 +87,46 @@ function problem(code: number): Error {
   return new Error('群晖文件操作失败（' + code + '）')
 }
 
-async function stat(station: Station, remote: string): Promise<RemoteFile | undefined> {
+// The original name and the conflict suffix are a single getinfo request.
+// Resolve both before choosing a free name, even when the first is free.
+async function locations(station: Station, paths: string[]): Promise<Map<string, RemoteFile>> {
+  const found = new Map<string, RemoteFile>()
   const response = await station.query({
     api: 'SYNO.FileStation.List', version: '2', method: 'getinfo',
-    path: JSON.stringify([remote]), additional: '["size"]'
+    path: JSON.stringify(paths), additional: '["size"]'
   })
   if (!response.success) {
-    if (response.error?.code === 408) return undefined
+    if (response.error?.code === 408) {
+      // A whole-request 408 does not tell us which of several paths is missing.
+      if (paths.length > 1) {
+        for (const path of paths) {
+          const entry = await stat(station, path)
+          if (entry) found.set(path, entry)
+        }
+      }
+      return found
+    }
     throw problem(response.error?.code ?? 0)
   }
   // DSM 7 can return success=true and report a missing file at row level.
   const files = response.data?.files
-  if (!Array.isArray(files) || files.length !== 1 || files[0]?.path !== remote) {
-    throw new Error('无法确认群晖目标文件，请重试')
+  const expected = new Set<string>(paths)
+  if (!Array.isArray(files) || files.length !== paths.length) throw new Error('无法确认群晖目标文件，请重试')
+  for (const entry of files) {
+    if (!entry || !expected.delete(entry.path)) throw new Error('无法确认群晖目标文件，请重试')
+    if (entry.code === 408) continue
+    if (entry.code) throw problem(entry.code)
+    const length = entry.additional?.size
+    if (entry.isdir !== true && (entry.isdir !== false || length === undefined || !Number.isSafeInteger(length) || length < 0)) {
+      throw new Error('无法确认群晖文件大小，请重试')
+    }
+    found.set(entry.path, entry)
   }
-  const entry = files[0]
-  if (entry.code === 408) return undefined
-  if (entry.code) throw problem(entry.code)
-  const length = entry.additional?.size
-  if (entry.isdir === true) return entry
-  if (entry.isdir !== false || length === undefined || !Number.isSafeInteger(length) || length < 0) {
-    throw new Error('无法确认群晖文件大小，请重试')
-  }
-  return entry
+  return found
+}
+
+async function stat(station: Station, remote: string): Promise<RemoteFile | undefined> {
+  return (await locations(station, [remote])).get(remote)
 }
 
 async function remoteChecksum(station: Station, remote: string, size: number): Promise<string> {
@@ -159,9 +176,13 @@ export async function existingCopy(station: Station, remote: string, size: numbe
 // a moment ago. Verify deterministic filenames without invoking send().
 export async function previousOriginal(station: Station, name: string, size: number, takenMs: number,
   digest: string, pairKey: string): Promise<string> {
-  for (const candidate of targetNames(name, digest, pairKey)) {
-    const path = backupFolder(takenMs) + '/' + candidate
-    if (await existingCopy(station, path, size)) return path
+  if (!Number.isSafeInteger(size) || size <= 0) throw new Error('原件为空或大小异常')
+  const folder = backupFolder(takenMs)
+  const paths = targetNames(name, digest, pairKey).map((target: string) => folder + '/' + target)
+  const candidates = await locations(station, paths)
+  for (const path of paths) {
+    const file = candidates.get(path)
+    if (file && await matches(station, file, size)) return path
   }
   return ''
 }
@@ -170,15 +191,16 @@ export async function storeOriginal(station: Station, name: string, size: number
   digest: string, pairKey: string = ''): Promise<UploadResult> {
   if (!Number.isSafeInteger(size) || size <= 0) throw new Error('原件为空或大小异常')
   const folder = backupFolder(takenMs)
-  for (const target of targetNames(name, digest, pairKey)) {
-    const remote = folder + '/' + target
-    const old = await stat(station, remote)
-    if (old) {
-      if (await matches(station, old, size)) {
-        return { remote: remote, digest: digest, skipped: true, verified: true }
-      }
-      continue
+  const names = targetNames(name, digest, pairKey)
+  const candidates = await locations(station, names.map((target: string) => folder + '/' + target))
+  for (const entry of candidates.values()) {
+    if (await matches(station, entry, size)) {
+      return { remote: entry.path, digest: digest, skipped: true, verified: true }
     }
+  }
+  for (const target of names) {
+    const remote = folder + '/' + target
+    if (candidates.has(remote)) continue
     const fields: Record<string, string> = {
       api: 'SYNO.FileStation.Upload', version: '2', method: 'upload',
       path: folder, create_parents: 'true', overwrite: 'false', mtime: String(takenMs), crtime: String(takenMs)

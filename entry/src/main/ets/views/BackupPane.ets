@@ -29,9 +29,14 @@ struct HistoryList {
     this.unavailable = false
     try {
       if (this.tasks) {
-        const rows = this.queue?.tasks(this.query, this.filter) ?? []
-        this.matches = rows.length
-        this.source.update(rows)
+        const page = this.queue?.taskPage(this.query, this.filter, this.pageNo * this.pageSize, this.pageSize)
+        this.matches = page?.count ?? 0
+        if (this.pageNo && this.pageNo * this.pageSize >= this.matches) {
+          this.pageNo = 0
+          this.reload()
+          return
+        }
+        this.source.update(page?.rows ?? [])
         return
       }
       this.matches = this.queue?.historyCount(this.query) ?? 0
@@ -53,7 +58,8 @@ struct HistoryList {
 
   private status(row: BackupRow): string {
     if (row.status === 'saved') return '已上传并校验'
-    if (row.status === 'skipped') return '群晖已有'
+    if (row.status === 'skipped') return '曾核验'
+    if (row.status === 'missing') return '未找到副本，已跳过'
     if (row.status === 'excluded') return '本次不备份'
     if (row.status === 'failed') return '需重试'
     if (row.key === this.currentKey && this.activity && this.phase !== 'paused') return this.activity
@@ -66,7 +72,7 @@ struct HistoryList {
       .borderRadius(17).fontWeight(this.filter === value ? FontWeight.Bold : FontWeight.Normal)
       .fontColor(this.filter === value ? $r('app.color.brand_on_accent') : $r('app.color.brand_text'))
       .backgroundColor(this.filter === value ? $r('app.color.brand_accent') : $r('app.color.bg_chip'))
-      .onClick(() => { this.filter = value; this.reload() })
+      .onClick(() => { this.filter = value; this.changePage(0) })
   }
 
   private checked(row: BackupRow): string {
@@ -126,7 +132,7 @@ struct HistoryList {
           }
         }
       }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
-      if (!this.tasks && this.matches > this.pageSize) {
+      if (this.matches > this.pageSize) {
         Row({ space: 10 }) {
           Button('上一页').height(38).fontSize(14).enabled(this.pageNo > 0)
             .fontColor($r('app.color.brand_text')).backgroundColor($r('app.color.bg_chip'))
@@ -166,7 +172,7 @@ export struct BackupPane {
   private title(): string {
     switch (this.state.phase) {
       case 'checking': return '核对群晖已有照片'
-      case 'ready': return this.state.remaining ? '待备份  ·  ' + this.state.remaining + ' 项' : '所选文件均已备份'
+      case 'ready': return this.state.remaining ? '待备份  ·  ' + this.state.remaining + ' 项' : '按记录无需上传'
       case 'running': return this.demo ? '正在演练' : '备份中'
       case 'failed': return this.state.itemFailed ? '有一项需要重试' : '核对未完成'
       case 'paused': return '已暂停'
@@ -185,7 +191,8 @@ export struct BackupPane {
 
   private rowLabel(row: BackupRow): string {
     if (row.status === 'saved') return '已校验'
-    if (row.status === 'skipped') return '已备份'
+    if (row.status === 'skipped') return '曾备份'
+    if (row.status === 'missing') return '未找到副本，已跳过'
     if (row.status === 'failed') return '需重试'
     if (this.state.prior) return '待核对'
     return this.state.phase === 'ready' ? '待确认' : '待核对'
@@ -281,8 +288,8 @@ export struct BackupPane {
       if (this.canResume()) {
         this.rule('resume', '继续上次任务', '沿用上次进度，继续处理未完成和新增的项目。')
       }
-      this.rule('all', '扫描并备份全部', '核对个人空间的已有副本，只补传缺少的原件。适合首次使用或更换手机。')
-      this.rule('new', '只备份新增项目', '把当前项目排除在本次任务之外。之后只备份新增或修改的版本。')
+      this.rule('all', '扫描并备份全部', '检查整个相册，只处理没有备份记录的版本。已从群晖删除的照片不会自动补回。')
+      this.rule('new', '只备份新增项目', '立即在本机记录现有版本，只备份之后新增或修改的项目。')
       this.primary(() => this.demo ? '开始模拟' : this.mode === 'new' ? '记录起点并开启' : '确认并开启备份',
         () => this.queue?.enable(this.choice, this.videos, this.mode))
 
@@ -350,7 +357,7 @@ export struct BackupPane {
       if (this.state.taskCount > 0) {
         Row({ space: 10 }) {
           SymbolGlyph($r('sys.symbol.picture_on_square')).fontSize('20vp').fontColor([$r('app.color.brand_text')])
-          Text(this.state.prior ? '上次任务明细' : '任务明细').fontSize(15).fontColor($r('app.color.text_primary')).layoutWeight(1)
+          Text(this.state.prior && !this.state.automatic ? '上次任务明细' : '任务明细').fontSize(15).fontColor($r('app.color.text_primary')).layoutWeight(1)
           Text(this.state.taskCount + ' 项').fontSize(14).fontColor($r('app.color.brand_text'))
           SymbolGlyph($r('sys.symbol.chevron_right')).fontSize('14vp').fontColor([$r('app.color.brand_text')])
         }.width('100%').padding(13).borderRadius(14).backgroundColor($r('app.color.bg_surface_muted'))
@@ -364,7 +371,7 @@ export struct BackupPane {
           Text(this.targetUser + '  ·  个人空间').fontSize(15).fontWeight(FontWeight.Medium)
             .fontColor($r('app.color.text_primary')).width('100%')
           this.hint(() => this.targetHost)
-          this.hint('核对范围    整个个人空间')
+          this.hint('查重范围    个人空间')
           this.hint('新增位置    MobileBackup/映日/年/月')
         }.width('100%').padding(12).borderRadius(14).backgroundColor($r('app.color.bg_surface_soft'))
       }
@@ -405,7 +412,9 @@ export struct BackupPane {
         if (this.state.rows.length > 0 && this.state.phase !== 'running' && this.state.phase !== 'checking') { this.receipt() }
         if (this.state.phase === 'ready') {
           this.secondary(() => this.state.known ? '重新核对所选原件' : '先核对群晖，不上传', () => this.queue?.inspect())
-          this.hint('可先核对个人空间里已有的照片。确认备份后只补传缺失项，保留已有原件。')
+          this.hint(() => this.state.inspected && this.state.remaining > 0 ?
+            '确认补传会把未找到的原件重新上传，包括你在群晖删除的照片。' :
+            '手动核对不会上传。需要恢复已删除的照片时，请核对后再确认补传。')
         }
         if (this.free()) {
           this.primary(() => this.demo ? '选择 3 项演示素材' : '从图库选择照片和视频', () => this.pick())
@@ -453,16 +462,14 @@ export struct BackupPane {
       if (!this.albumsEnabled) {
         Text('系统选择器').fontSize(17).fontColor($r('app.color.text_primary')).fontWeight(FontWeight.Bold)
         this.hint('每次最多选 50 项。只读取你选中的内容，动态照片和配套短片会一起备份。')
-        this.hint('下次可重复选择同一批照片，映日会跳过本机已备份的版本。需要检查群晖原件时，选择「重新核对所选原件」。')
       } else {
       Text('前台自动备份').fontSize(17).fontColor($r('app.color.text_primary')).fontWeight(FontWeight.Bold)
       if (this.state.automatic) {
         Text(this.state.albumName + (this.state.videos ? '  ·  照片和视频' : '  ·  照片和动态片段'))
           .fontColor($r('app.color.text_muted')).fontSize(13).width('100%')
-        this.hint(() => this.state.rule === 'new' ? '仅备份新增和修改的项目' :
-          this.state.rule === 'all' ? '正在重新核对整个相册' : '继续上次任务，自动检查新增内容')
+        this.hint(() => this.state.rule === 'new' ? '仅备份新增和修改的项目' : '继续上次任务，自动检查新增内容')
         if (this.free()) {
-          this.primary(() => this.state.rule === 'all' ? '继续核对整个相册' : '检查新增内容', () => this.queue?.startAlbum())
+          this.primary(() => '检查新增内容', () => this.queue?.startAlbum())
           this.secondary(() => '更改备份方式或相册', () => {
             this.choice = -1
             this.videos = this.state.videos
@@ -483,7 +490,7 @@ export struct BackupPane {
       }
       if (this.state.last > 0) { Text('上次完成    ' + this.checkedAt()).fontColor($r('app.color.text_muted')).fontSize(13).width('100%') }
       Divider().color($r('app.color.divider'))
-      this.hint('按文件名、拍摄时间和文件内容核对个人空间的副本。不会删除或覆盖原件。')
+      this.hint('本机已记录的版本会直接跳过。在群晖删除照片后不会自动补回，也不会删除手机原件。')
       this.hint('群晖还在索引时，其他目录的副本可能暂时查不到。请等索引完成再核对。')
       if (!this.demo) {
         this.hint('需要 File Station 写入权限。备份时请保持应用在前台，等群晖完成索引后再查看。')

@@ -82,10 +82,10 @@ test('1000 synthetic originals survive name collisions and reverse-order retry b
       async query(q) {
         if (q.method === 'getinfo') {
           assert.equal(q.api, 'SYNO.FileStation.List')
-          const [path] = JSON.parse(q.path)
-          const file = files.get(path)
-          const row = file ? { path, isdir: false, additional: { size: file.length } } : { path, code: 408 }
-          return { success: true, data: { files: [row] } }
+          return { success: true, data: { files: JSON.parse(q.path).map(path => {
+            const file = files.get(path)
+            return file ? { path, isdir: false, additional: { size: file.length } } : { path, code: 408 }
+          }) } }
         }
         assert.equal(q.api, 'SYNO.FileStation.MD5')
         if (q.method === 'start') return { success: true, data: { taskid: JSON.parse(q.file_path) } }

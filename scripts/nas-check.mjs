@@ -169,16 +169,19 @@ export async function runCheck(wire, password, otp = '', report = console.log, t
   const absent = new Error()
   async function transfer(file, stamp, pair, inspectOnly) {
     const target = file.folder + '/' + file.target
+    const sibling = target.replace(/(\.[^/.]+)$/, '_' + file.hash.slice(0,24) + '$1')
     const station = {
       checksum: async () => hash(file.bytes, 'md5'),
       query: params => {
         const valid = (params.api === 'SYNO.FileStation.List' && params.method === 'getinfo' &&
-          params.path === JSON.stringify([target])) || (params.api === 'SYNO.FileStation.MD5' &&
+          (params.path === JSON.stringify([target]) || (!pair && params.path === JSON.stringify([target,sibling])))) ||
+          (params.api === 'SYNO.FileStation.MD5' &&
           (params.method === 'status' || (params.method === 'start' && params.file_path === JSON.stringify(target))))
         check(valid, '目标路径冲突，已阻止新增副本')
         return wire.post(wire.apiUrl, api.headers(), form(params))
       },
       send: (fields, name) => {
+        check(name === file.target, '目标路径冲突，已阻止新增副本')
         check(fields.api === 'SYNO.FileStation.Upload' && fields.method === 'upload' && fields.overwrite === 'false' &&
           fields.path === file.folder && name === file.target && !sent.has(name),
           '阻止了非预期的写入')

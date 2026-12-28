@@ -340,8 +340,8 @@ test('picker to queue to NAS transfer: verifies both live resources, cleans stag
       }
       const p=Object.fromEntries(new URLSearchParams(body))
       if(p.method==='getinfo'){
-        const [path]=JSON.parse(p.path)
-        return {success:true,data:{files:[files.has(path)?{isdir:false,path,additional:{size:files.get(path).length}}:{path,code:408}]}}
+        return {success:true,data:{files:JSON.parse(p.path).map(path=>
+          files.has(path)?{isdir:false,path,additional:{size:files.get(path).length}}:{path,code:408})}}
       }
       if(p.method==='start'){current=JSON.parse(p.file_path);return {success:true,data:{taskid:'dummy'}}}
       assert.equal(p.method,'status')

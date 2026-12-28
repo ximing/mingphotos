@@ -331,6 +331,6 @@ test('after a process restart an incomplete album resumes without re-exporting v
  assert.equal(again.state.historyCount,4)
  again.queue.startAlbum(true)
  await tick()
- assert.equal(again.calls.length,6)
+ assert.equal(again.calls.length,2)
  assert.equal(again.state.historyCount,4)
 })

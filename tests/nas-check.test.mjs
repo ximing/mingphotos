@@ -31,9 +31,10 @@ function fixture() {
         return {success:true,data:{list:wire.timeline(list)}}
       }
       if(q.method==='getinfo') {
-        const [path] = JSON.parse(q.path)
-        const f = stored.get(path)
-        return {success:true,data:{files:[f ? {path,isdir:false,additional:{size:f.size}} : {path,code:408}]}}
+        return {success:true,data:{files:JSON.parse(q.path).map(path=>{
+          const f = stored.get(path)
+          return f ? {path,isdir:false,additional:{size:f.size}} : {path,code:408}
+        })}}
       }
       if(q.method==='start') {
         wire.last = stored.get(JSON.parse(q.file_path))

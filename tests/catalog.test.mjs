@@ -74,7 +74,7 @@ test('invalid and incomplete receipts never replace a verified one, missing mark
   const restarted=await catalog.start(owner,new BackupConfig())
   const q=new BackupQueue({history:catalog},restarted,()=>{})
   assert.equal(q.historyCount(),0)
-  assert.equal(q.tasks()[0].status,'pending')
+  assert.equal(q.tasks()[0].status,'missing')
   catalog.append(receipt())
   assert.equal(catalog.total,1)
   assert.ok(catalog.lookup(['a']).records.has('a'))
@@ -208,7 +208,11 @@ test('indexed queue handles several pages, incrementals, forced rescan and inter
   await h.open()
   await h.start('auto')
   assert.equal(h.seen.length,0)
-  h.fail='asset62'
+  await h.start('all')
+  assert.equal(h.view.phase,'done')
+  assert.equal(h.seen.length,0)
+  h.rows=h.rows.map(r=>({...r,key:'edited'+r.key}))
+  h.fail='editedasset62'
   await h.start('all')
   assert.equal(h.view.phase,'failed')
   assert.equal(h.seen.length,62)
@@ -218,8 +222,8 @@ test('indexed queue handles several pages, incrementals, forced rescan and inter
   assert.equal(h.view.phase,'done')
   assert.equal(h.seen.length,121)
   assert.equal(new Set(h.seen).size,121)
-  assert.equal(h.catalog.total,121)
-  assert.equal(h.db.rows('SELECT COUNT(*) FROM receipts',[])[0][0],'121')
+  assert.equal(h.catalog.total,242)
+  assert.equal(h.db.rows('SELECT COUNT(*) FROM receipts',[])[0][0],'242')
   assert.ok(h.db.rows('SELECT config FROM settings',[])[0][0].length<1000)
 })
 
@@ -280,4 +284,210 @@ test('the persisted index can release its in-memory candidates without retaining
   index.release()
   await assert.rejects(index.find(local(),files,assert.fail),/尚未/)
   assert.equal(catalog.candidates(['a.jpg']).length,1)
+})
+
+test('WAL migration uses no uncommitted reads on a separate query connection', async t=>{
+  const {mkdtempSync,rmSync}=await import('node:fs')
+  const {tmpdir}=await import('node:os')
+  const {join}=await import('node:path')
+  const root=mkdtempSync(join(tmpdir(),'mingphotos-db-'))
+  const path=join(root,'test.db')
+  const writer=new Sql(path)
+  writer.handle.exec('PRAGMA journal_mode=WAL')
+  const reader=new Sql(path)
+  t.after(async()=>{await reader.close();await writer.close();rmSync(root,{recursive:true,force:true})})
+  writer.rows=(sql,args)=>reader.rows(sql,args)
+  const catalog=new BackupCatalog(writer)
+  const old=Array.from({length:209},(_,i)=>JSON.stringify(receipt('legacy'+i)))
+  old.push(JSON.stringify({...receipt('m'),moving:true,targets:['/home/Photos/A/m.jpg','/home/Photos/A/m.mp4']}))
+  await catalog.start(owner,new BackupConfig(),()=>old.shift())
+  assert.equal(catalog.previousOwner(),owner)
+  assert.equal(catalog.total,210)
+  assert.deepEqual(catalog.lookup(['m']).records.get('m').targets,['/home/Photos/A/m.jpg','/home/Photos/A/m.mp4'])
+  assert.deepEqual(catalog.lookup(['legacy0']).records.get('legacy0').targets,receipt('legacy0').targets)
+})
+
+test('a 10k unchanged album reads metadata once, never exports, lists, hashes remotely or retains a 10k task',async t=>{
+  const h=await handset(t,10000)
+  h.db.begin()
+  for(const r of h.rows) h.catalog.append(receipt(r.key))
+  h.db.commit()
+  let read=0, full=0
+  h.port.scan=async(uri,offset,n)=>{
+    const rows=h.rows.slice(offset,offset+n)
+    read+=rows.length
+    return rows
+  }
+  h.port.sync.scan=assert.fail
+  h.port.prepare=assert.fail
+  const lookup=h.catalog.lookup.bind(h.catalog)
+  h.catalog.lookup=(keys,compact)=>{
+    const batch=lookup(keys,compact)
+    full+=batch.records.size
+    return batch
+  }
+  await h.start('all')
+  assert.equal(h.view.phase,'done')
+  assert.equal(h.view.taskCount,0)
+  assert.equal(read,10000)
+  assert.ok(full<=240)
+  full=read=0
+  await h.start('auto')
+  assert.equal(h.view.phase,'done')
+  assert.equal(h.q.tasks().length,0)
+  assert.equal(full,0)
+  assert.equal(read,10000)
+  assert.equal(h.seen.length,0)
+})
+
+test('25 stale motion hints refresh together, bounded by still dates, and every clip is verified',async t=>{
+  const {catalog}=await fixture(t)
+  const refs=Array.from({length:25},(_,i)=>({...local('live'+i),isMoving:true}))
+  const rows=Array.from({length:1000},(_,i)=>({...remote(i+1,'live'+i+'.jpg',20),type:'live'}))
+  catalog.cache(rows.map(r=>({...r,folder_id:10})),1)
+  let pages=0,read=0,clips=0
+  const index=new SpaceIndex({
+    folder:async id=>id===20?'/after':'/before',
+    page:async (o,days)=>{
+      assert.ok(days.length)
+      const part=rows.slice(o,o+500)
+      pages++
+      read+=part.length
+      return part
+    }
+  },catalog)
+  assert.ok(await index.scan(refs,()=>true))
+  assert.equal(pages,0)
+  for(const r of refs){
+    const pair=[{...files[0],name:r.name},{...files[0],name:r.key+'.mp4'}]
+    const hit=await index.find(r,pair,async(file,path)=>{
+      if(file===pair[1])clips++
+      return path.includes('/after/')?digest:''
+    })
+    assert.equal(hit.targets.length,2)
+  }
+  assert.deepEqual({pages,read,clips},{pages:3,read:1000,clips:25})
+})
+
+test('confirmed missing and legacy markers survive all, resume, restart and ordinary picker',async t=>{
+  const h=await handset(t,2)
+  h.port.pick=async()=>h.rows
+  await h.start('all')
+  h.port.sync.find=async()=>undefined
+  await h.q.pick()
+  await h.q.inspect()
+  assert.equal(h.view.remaining,2)
+  h.q.cancel()
+  h.port.sync.scan=assert.fail
+  h.port.prepare=assert.fail
+  await h.open()
+  await h.start('all')
+  await h.start('auto')
+  await h.q.pick()
+  assert.equal(h.view.remaining,0)
+  assert.deepEqual(h.view.rows.map(r=>r.status),['missing','missing'])
+  await h.q.run()
+  assert.equal(h.view.phase,'done')
+  assert.equal(h.catalog.total,0)
+  assert.equal(h.db.rows("SELECT COUNT(*) FROM receipts WHERE status='missing'",[])[0][0],'2')
+})
+
+test('only-new captures exact membership without Wi-Fi, including same-second edits and old imports',async t=>{
+  const h=await handset(t,2)
+  h.port.wireless=()=>false
+  await h.start('new')
+  assert.equal(h.seen.length,0)
+  assert.equal(h.db.rows('SELECT COUNT(*) FROM membership',[])[0][0],'2')
+  h.rows[0]={...h.rows[0],key:'edited'}
+  h.rows.push({...local('old'),added:1},{...local('new'),added:Math.floor(Date.now()/1000)})
+  h.port.wireless=()=>true
+  await h.open()
+  await h.start('auto')
+  assert.deepEqual(h.seen,['edited','old','new'])
+  assert.equal(h.view.excluded,1)
+})
+
+test('cancel does not claim success or auto-resume after a failed configuration write',async t=>{
+  const h=await handset(t,1)
+  h.port.wireless=()=>false
+  await h.start('all')
+  const store=h.port.store
+  h.port.store=()=>{throw Error('full')}
+  h.q.cancel()
+  assert.equal(h.view.phase,'paused')
+  assert.match(h.view.message,/未保存/)
+  assert.equal(h.view.automatic,true)
+  h.port.wireless=()=>true
+  h.q.foreground(true)
+  await h.q.run()
+  assert.equal(h.seen.length,0)
+  h.port.store=store
+  h.q.cancel()
+  assert.equal(h.view.phase,'cancelled')
+  await h.open()
+  h.q.check()
+  assert.equal(h.view.automatic,false)
+  assert.equal(h.seen.length,0)
+})
+
+test('automatic checks keep unfinished picks reachable, a verified preview reconciles just that selection',async t=>{
+  const h=await handset(t,1)
+  const selected=h.rows.slice()
+  h.port.pick=async()=>selected
+  h.fail=selected[0].key
+  await h.q.pick()
+  await h.q.run()
+  assert.equal(h.view.phase,'failed')
+  h.rows=[]
+  await h.open()
+  await h.start('resume')
+  assert.equal(h.view.prior,true)
+  assert.equal(h.view.remaining,1)
+  h.fail=''
+  await h.q.pick(false,true)
+  await h.q.inspect()
+  await h.q.run()
+  await h.open()
+  assert.equal(h.view.remaining,0)
+  assert.equal(h.q.tasks()[0].status,'skipped')
+  assert.equal(h.catalog.total,1)
+})
+
+test('an interrupted starting snapshot can never exclude later arrivals on restart',async t=>{
+  const h=await handset(t,2)
+  const scan=h.port.scan
+  h.port.scan=async (...args)=>{
+    const batch=await scan(...args)
+    if (h.rows.length===2) h.rows.push(local('late'))
+    return batch
+  }
+  await h.start('new')
+  assert.match(h.view.message,/起点未记录/)
+  h.port.scan=scan
+  await h.open()
+  await h.start('auto')
+  assert.equal(h.seen.length,0)
+  assert.equal(h.db.rows('SELECT COUNT(*) FROM membership',[])[0][0],'0')
+  await h.start('all')
+  assert.deepEqual(h.seen,['asset0','asset1','late'])
+})
+
+test('manual and album fallbacks after an interrupted restore never bypass a suppressed version',async t=>{
+  const h=await handset(t,1)
+  h.port.pick=async()=>h.rows
+  await h.start('all')
+  h.port.sync.find=async()=>undefined
+  await h.q.pick()
+  await h.q.inspect()
+  let sends=0
+  h.port.send=async()=>{sends++;throw Error('quota')}
+  await h.q.run()
+  assert.equal(h.view.phase,'failed')
+  assert.equal(sends,1)
+  await h.open()
+  await h.start('auto')
+  assert.equal(h.view.phase,'done')
+  await h.q.pick()
+  assert.equal(h.view.remaining,0)
+  assert.equal(sends,1)
 })

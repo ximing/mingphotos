@@ -88,10 +88,19 @@ test('a motion photo needs two verified resources in the same folder, even when 
   for (const [extra, ok] of [[[],false], [[{...clip, folder_id:99}],false], [[clip],true]]) {
     const src = source([row(1),...extra])
     const page = src.page
-    src.page = (offset, ranges) => { assert.deepEqual(ranges,[]); return page(offset) }
+    src.page = async (offset, ranges) => {
+      assert.ok(ranges.some(d => d.start_time <= stamp && stamp <= d.end_time))
+      return (await page(offset)).filter(r=>ranges.some(d=>d.start_time<=r.time && r.time<=d.end_time))
+    }
     const index = new SpaceIndex(src)
     await index.scan([asset], () => true)
-    const result = await index.find(asset,pair,async () => sum)
+    const result = await index.find(asset,pair,async (file,path) => {
+      if (file === pair[1]) {
+        assert.equal(path,'/home/Photos/DCIM/a.mp4')
+        return ok ? sum : ''
+      }
+      return sum
+    })
     assert.equal(!!result,ok)
     if (ok) assert.deepEqual(result.targets,['/home/Photos/DCIM/a.jpg','/home/Photos/DCIM/a.mp4'])
     assert.equal(await index.find(asset,pair,async file => file.size === 123 ? sum : ''),undefined)
@@ -202,7 +211,8 @@ test('manual inspection has no upload side effects and explicit confirmation sen
   assert.deepEqual(h.q.tasks('', 'pending').map(r=>r.key),['b'])
   await h.q.run()
   assert.deepEqual(h.sent,['b.jpg'])
-  assert.deepEqual(h.scans,[['a','b'],['b']])
+  assert.deepEqual(h.scans,[['a','b']])
+  assert.deepEqual(h.looked,[['a',true],['b',true]])
   assert.doesNotMatch(JSON.stringify([h.saved,h.cfg]),/file:|\/temp\//)
   h.open()
   await h.q.pick()
@@ -211,7 +221,7 @@ test('manual inspection has no upload side effects and explicit confirmation sen
   assert.deepEqual(h.links.slice(-2),['a','b'])
 })
 
-test('a failed lookup keeps the receipt, a confirmed absence invalidates it across restart and legacy migration', async () => {
+test('a deleted copy remains suppressed across restarts unless explicitly restored', async () => {
   const h=device([ref()])
   await h.q.pick()
   await h.q.run()
@@ -226,8 +236,18 @@ test('a failed lookup keeps the receipt, a confirmed absence invalidates it acro
   assert.deepEqual(h.forgotten,['a'])
   h.open()
   assert.equal(h.q.history().length,0)
-  assert.equal(h.q.tasks()[0].status,'pending')
+  assert.equal(h.q.tasks()[0].status,'missing')
+  const count=h.scans.length
   await h.q.pick()
+  assert.equal(h.state.remaining,0)
+  await h.q.run()
+  await h.start('all')
+  assert.equal(h.scans.length,count)
+  assert.deepEqual(h.sent,['a.jpg'])
+  await h.q.pick()
+  await h.q.inspect()
+  assert.equal(h.state.remaining,1)
+  assert.deepEqual(h.sent,['a.jpg'])
   await h.q.run()
   assert.deepEqual(h.sent,['a.jpg','a.jpg'])
   h.open()
@@ -258,37 +278,37 @@ test('failure to list the index cannot be skipped as if it were a failed file', 
   assert.equal(h.sent.length,0)
 })
 
-test('rescan survives a restart without trusting older receipts or rechecking a completed member', async () => {
+test('all, resume and interrupted legacy rescans skip known versions without a single NAS request', async () => {
   const h=device()
-  await h.start('all')
-  assert.equal(h.state.phase,'done')
-  assert.deepEqual(h.sent,['a.jpg','b.jpg'])
   h.found.add('a')
-  h.error='b'
+  await h.start('all')
+  assert.deepEqual(h.sent,['b.jpg'])
+  h.found.clear()
+  h.cfg.pass='111-222'
+  h.open()
+  h.q.check()
+  await tick()
+  await h.start('all')
+  await h.start('resume')
+  assert.equal(h.state.phase,'done')
+  assert.equal(h.scans.length,1)
+  assert.equal(h.looked.length,2)
+  assert.equal(h.released,2)
+  assert.deepEqual(h.sent,['b.jpg'])
+  h.items[0]=ref('edit',{name:'a.jpg'})
+  h.items.push(ref('c'))
+  h.error='c'
   await h.start('all')
   assert.equal(h.state.phase,'failed')
-  assert.equal(h.state.itemFailed,true)
-  assert.ok(h.cfg.pass)
-  assert.deepEqual(h.q.tasks('', 'failed').map(r=>r.key),['b'])
+  assert.deepEqual(h.scans.at(-1),['edit','c'])
+  assert.deepEqual(h.q.tasks('', 'failed').map(r=>r.key),['c'])
   h.open()
   h.error=''
   h.q.check()
   await tick()
-  assert.deepEqual(h.scans.at(-1),['b'])
-  assert.deepEqual(h.sent,['a.jpg','b.jpg','b.jpg'])
+  assert.deepEqual(h.scans.at(-1),['c'])
+  assert.deepEqual(h.sent,['b.jpg','a.jpg','c.jpg'])
   assert.equal(h.cfg.pass,'')
-  assert.equal(h.q.tasks('', 'done').length,2)
-  h.open()
-  await h.start('resume')
-  assert.equal(h.scans.length,3)
-  assert.equal(h.state.phase,'done')
-  h.found.delete('a')
-  await h.q.pick()
-  await h.q.inspect()
-  h.open()
-  h.q.check()
-  await tick()
-  assert.deepEqual(h.scans.at(-1),['a','b'])
 })
 
 test('only-new saves a stable baseline without marking excluded photos as backed up; earlier capture dates still upload', async () => {
@@ -306,7 +326,7 @@ test('only-new saves a stable baseline without marking excluded photos as backed
   assert.equal(h.state.excluded,2)
   assert.equal(h.q.history().length,2)
   await h.start('all',true)
-  assert.deepEqual(h.scans.at(-1),['edited','b','c','video'])
+  assert.deepEqual(h.scans.at(-1),['b','video'])
   assert.equal(h.cfg.newOnly,false)
   assert.deepEqual(h.cfg.baseline,[])
   assert.equal(forOwner(h.cfg,'other').album,'')
@@ -317,13 +337,15 @@ test('waiting for Wi-Fi at first scan does not exclude new arrivals after confir
   h.wifi=false
   await h.start('new')
   assert.equal(h.state.phase,'paused')
-  assert.ok(h.cfg.initializing)
-  h.items.push(ref('new',{added:h.cfg.since+1}))
+  assert.equal(h.cfg.initializing,false)
+  assert.deepEqual(h.cfg.baseline,['a'])
+  h.items[0]=ref('edited',{name:'a.jpg',added:1})
+  h.items.push(ref('new',{added:1}))
   h.wifi=true
   h.open()
   h.q.check()
   await tick()
-  assert.deepEqual(h.sent,['new.jpg'])
+  assert.deepEqual(h.sent,['a.jpg','new.jpg'])
   assert.deepEqual(h.cfg.baseline,['a'])
 })
 
@@ -336,4 +358,28 @@ test('a grouped live row is accepted only after a separate check of the hidden c
   const verify = async (file,path) => path === '/home/Photos/DCIM/' + file.name ? sum : ''
   assert.deepEqual((await index.find(asset,pair,verify)).targets, ['/home/Photos/DCIM/a.jpg','/home/Photos/DCIM/a.mp4'])
   assert.equal(await index.find(asset,pair,async f => f.size === 90 ? '' : sum),undefined)
+})
+
+test('an interrupted verification cannot convert known rows into upload requests',async()=>{
+  const h=device()
+  await h.q.pick()
+  await h.q.run()
+  await h.q.pick()
+  h.error='b'
+  await h.q.inspect()
+  assert.equal(h.state.remaining,0)
+  assert.equal(h.state.inspected,false)
+  await h.q.run()
+  assert.deepEqual(h.sent,['a.jpg','b.jpg'])
+})
+
+test('an expired preview queries the personal index again before sending',async()=>{
+  const h=device([ref()])
+  await h.q.pick()
+  await h.q.inspect()
+  h.found.add('a')
+  h.q.inspectedAt=Date.now()-61000
+  await h.q.run()
+  assert.equal(h.scans.length,2)
+  assert.equal(h.sent.length,0)
 })
