@@ -61,7 +61,7 @@ function safeBatch(rows: BackupRow[]): BackupRow[] {
   return result
 }
 
-function verifiedRow(value: BackupRow): BackupRow | undefined {
+export function verifiedRow(value: BackupRow): BackupRow | undefined {
   const row = safeBatch([value])[0]
   if (!row || pending(row) || row.targets.length !== (row.moving ? 2 : 1)) return undefined
   for (const target of row.targets) {
@@ -75,8 +75,24 @@ function verifiedRow(value: BackupRow): BackupRow | undefined {
   return row
 }
 
+// Disk-backed stores read just the revisions on the current picker/album page.
+export class HistoryBatch {
+  records: Map<string, BackupRow> = new Map()
+  missing: Set<string> = new Set()
+  excluded: Set<string> = new Set()
+  legacy: Set<string> = new Set()
+}
+
+export interface HistoryIndex {
+  total: number
+  lookup(keys: string[]): HistoryBatch
+  count(query: string): number
+  page(query: string, offset: number, limit: number): BackupRow[]
+}
+
 export interface BackupHistory {
-  read(): BackupRow[]
+  index?: HistoryIndex
+  read?(): BackupRow[]
   append(row: BackupRow): void
 }
 
@@ -142,6 +158,7 @@ export class TransferView {
 export type SyncMode = 'resume' | 'all' | 'new'
 
 export interface Reconciler {
+  finish?(): void
   scan(items: AssetRef[], proceed: (count: number) => boolean): Promise<boolean>
   find(item: AssetRef, files: AssetFile[], preview?: boolean): Promise<VerifiedCopy | undefined>
   remember(item: AssetRef, copy: VerifiedCopy): void
@@ -159,7 +176,7 @@ export interface BackupPort {
   send(file: AssetFile, stamp: number, group: string, progress: (sent: number) => void,
     verified?: (path: string, checksum?: string) => void): Promise<boolean>
   wireless(): boolean
-  store(config: BackupConfig): void
+  store(config: BackupConfig, resetAlbum?: boolean): void
   close(): void
 }
 
@@ -205,6 +222,9 @@ export class BackupQueue {
   private scanning: boolean = false
   private page: AssetRef[] = []
   private seen: Set<string> = new Set()
+  private catalog?: HistoryIndex
+  private batch: HistoryBatch = new HistoryBatch()
+  private resetAlbum: boolean = false
   private records: Map<string, BackupRow> = new Map()
   private missing: Set<string> = new Set()
   private rechecking: boolean = false
@@ -228,8 +248,10 @@ export class BackupQueue {
     this.port = port
     this.cfg = config
     this.report = report
+    this.catalog = port.history?.index
     try {
-      const saved = port.history?.read() ?? []
+      this.prefetch(config.manual.map((r: BackupRow) => r.key))
+      const saved = port.history?.read?.() ?? []
       for (const value of saved) {
         if (value?.status === 'missing' && typeof value.key === 'string' &&
           /^[0-9a-zA-Z_.-]{1,128}$/.test(value.key) && Array.isArray(value.targets) && !value.targets.length) {
@@ -255,15 +277,29 @@ export class BackupQueue {
         if (row && !this.records.has(row.key)) this.record(row)
       }
     } catch (_) {
+      if (this.catalog) throw new Error('未能读取备份记录，请检查本机存储后重试')
       this.view.message = '本机备份记录读取不完整，未确认的文件将重新核对。'
     }
     this.show()
   }
 
-  history(query: string = ''): BackupRow[] {
+  private prefetch(keys: string[]): void {
+    if (!this.catalog) return
+    this.batch = this.catalog.lookup(keys)
+    this.records = this.batch.records
+    this.missing = this.batch.missing
+  }
+
+  historyCount(query: string = ''): number {
+    return this.catalog ? this.catalog.count(query) : this.history(query, 0, this.records.size).length
+  }
+
+  history(query: string = '', offset: number = 0, limit: number = 100): BackupRow[] {
+    if (!this.alive) return []
+    if (this.catalog) return this.catalog.page(query, offset, limit)
     const term = query.trim().toLowerCase()
     return Array.from(this.records.values()).reverse().filter((row: BackupRow) =>
-      !term || row.name.toLowerCase().includes(term))
+      !term || row.name.toLowerCase().includes(term)).slice(offset, offset + limit)
   }
 
   tasks(query: string = '', filter: string = ''): BackupRow[] {
@@ -294,7 +330,7 @@ export class BackupQueue {
   // legacy last-batch receipt. Never invalidate on a network or API error.
   private invalidate(item: AssetRef): void {
     const known = this.completed(item)
-    if (this.missing.has(item.key) || (!known && !this.cfg.revisions.includes(item.key))) return
+    if (this.missing.has(item.key) || (!known && !this.batch.legacy.has(item.key) && !this.cfg.revisions.includes(item.key))) return
     const row = describeRow(item)
     row.status = 'missing'
     try { this.port.history?.append(row) }
@@ -315,8 +351,10 @@ export class BackupQueue {
       throw new Error('群晖已校验，本机无法保存备份记录。请检查存储空间后重试。')
     }
     this.missing.delete(row.key)
-    this.records.delete(row.key)
-    this.records.set(row.key, row)
+    if (!this.catalog || !this.scanning) {
+      this.records.delete(row.key)
+      this.records.set(row.key, row)
+    }
     this.revision++
   }
 
@@ -352,7 +390,7 @@ export class BackupQueue {
     snap.saved = s.saved
     snap.skipped = s.skipped
     snap.known = s.known
-    snap.historyCount = this.records.size
+    snap.historyCount = this.catalog?.total ?? this.records.size
     snap.failed = s.failed
     snap.skippedFailed = this.skippedFailed
     snap.percent = s.percent
@@ -370,7 +408,9 @@ export class BackupQueue {
 
   private persist(): boolean {
     try {
-      this.port.store(this.cfg)
+      this.port.store(this.cfg, this.resetAlbum)
+      if (this.catalog) this.cfg.baseline = []
+      this.resetAlbum = false
       return true
     } catch (_) {
       this.view.message = '本机未能保存进度，请检查存储空间。下次会重新核对。'
@@ -474,6 +514,7 @@ export class BackupQueue {
         this.view.phase = 'idle'
       } else {
         const rows = this.page.map(describeRow)
+        this.prefetch(rows.map((row: BackupRow) => row.key))
         const checked = safeBatch(rows)
         if (checked.length !== rows.length) throw new Error('无法核对所选文件，请检查名称和数量')
         if (recover) {
@@ -606,6 +647,7 @@ export class BackupQueue {
       if (!this.alive) return
       state.message = (e as Error).message || stopped
     } finally {
+      sync.finish?.()
       if (this.alive) {
         state.selectedBytes = 0
         state.unknownSize = false
@@ -671,6 +713,7 @@ export class BackupQueue {
   }
 
   private clearCursor(): void {
+    this.resetAlbum = true
     this.cfg.checkpoint = ''
     this.cfg.revisions = []
   }
@@ -679,6 +722,7 @@ export class BackupQueue {
     if (!this.free() || !this.cfg.album || !this.cfg.automatic) return
     this.reset()
     if (recheck) {
+      this.resetAlbum = true
       this.cfg.initializing = false
       this.cfg.newOnly = false
       this.cfg.baseline = []
@@ -798,15 +842,24 @@ export class BackupQueue {
     }
     this.view.excluded = 0
     this.task.clear()
-    for (const item of snapshotItems) {
+    for (let n = 0; n < snapshotItems.length; n++) {
+      if (this.catalog && n % this.limit === 0) {
+        if (n > 0 && n % (this.limit * 8) === 0) {
+          await new Promise<void>((resume: () => void) => { setTimeout(resume, 0) })
+          if (this.wait()) return
+        }
+        this.prefetch(snapshotItems.slice(n, n + this.limit).map((ref: AssetRef) => ref.key))
+      }
+      const item = snapshotItems[n]
       const known = this.completed(item)
       const row = describeRow(item)
       if (this.skippedKeys.has(item.key)) {
         row.status = 'failed'
-      } else if (this.baseline.has(item.key) || (!this.cfg.videos && item.video && !item.isMoving)) {
+      } else if (this.baseline.has(item.key) || this.batch.excluded.has(item.key) || (!this.cfg.videos && item.video && !item.isMoving)) {
         row.status = 'excluded'
         this.view.excluded++
-      } else if (this.verified.has(item.key) || (known && (!this.rechecking || (!!this.cfg.pass && known.pass === this.cfg.pass)))) {
+      } else if (this.verified.has(item.key) || (!this.rechecking && this.batch.legacy.has(item.key) &&
+        !this.missing.has(item.key)) || (known && (!this.rechecking || (!!this.cfg.pass && known.pass === this.cfg.pass)))) {
         if (known) {
           this.remember(item, known)
           row.status = known.status
@@ -1004,8 +1057,12 @@ export class BackupQueue {
       if (!this.alive) return
       if (this.scanning && this.snapshot && !this.hadSkippedError) {
         this.cfg.pass = ''
-        this.cfg.revisions = Array.from(this.snapshot)
-        this.cfg.checkpoint = this.cfg.revisions[0] ?? ''
+        // A verified receipt is already a per-version checkpoint in RDB.
+        // Keep the legacy snapshot only on ports without indexed history.
+        if (!this.catalog) {
+          this.cfg.revisions = Array.from(this.snapshot)
+          this.cfg.checkpoint = this.cfg.revisions[0] ?? ''
+        }
       }
       if (!this.hadSkippedError) this.cfg.last = Date.now()
       this.view.phase = 'done'
@@ -1021,7 +1078,7 @@ export class BackupQueue {
       }
       if (!this.persist()) this.view.message = '已完成核对，本机未能保存结果。下次备份将重新核对。'
     } catch (e) {
-      if (!this.alive) return
+      if (!this.alive || (this.view.phase as string) === 'paused') return
       this.view.activity = ''
       this.revision++
       if (this.scanning && this.page.length && this.view.currentKey) {
@@ -1037,6 +1094,13 @@ export class BackupQueue {
       this.view.phase = 'failed'
       this.view.failed = this.failedCount()
       this.view.message = (e as Error).message || '备份未完成，稍后重试'
+    } finally {
+      this.port.sync?.finish?.()
+      if (this.scanning && this.complete && !this.page.length) {
+        this.snapshot = undefined
+        this.verified.clear()
+        this.baseline.clear()
+      }
     }
     this.show()
   }

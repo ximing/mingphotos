@@ -1,6 +1,7 @@
 import { PrivacySheet } from '../views/PrivacySheet'
 import { display } from '@kit.ArkUI'
-import { albumCapable, backupFor, forgetBackup } from '../core/Backup'
+import { albumCapable, backupFor } from '../core/Backup'
+import { backupOwner, forgetBackup } from '../core/BackupStore'
 import { BackupQueue, TransferView } from '../core/Queue'
 import { TimeWindow, hingeFor, Hinge, navigationSize } from '../core/Discovery'
 import { loginLayout, SafeInsets } from '../core/Layout'
@@ -302,11 +303,21 @@ struct Index {
       const target = demo ? undefined : addressFor(this.host, this.ip, this.account)
       library = new Library(this.ctx, target?.host ?? '', target?.ip ?? '')
       let owner = 'demo'
+      let backupAvailable = true
       if (target) {
         if (!library.api) throw new Error('无法建立群晖会话')
         await library.api.login(target.account, password, otp)
         if (this.session !== id) { library.close(); return }
-        const saved = await selectAddress(target, this.previous, this.localOwners(),
+        const owners = this.localOwners()
+        try {
+          const stored = await backupOwner(this.ctx)
+          if (stored) owners.push(stored)
+        } catch (_) {
+          // A database failure must not trigger an upload, a reset or a failed password retry.
+          backupAvailable = false
+        }
+        if (this.session !== id) { library.close(); return }
+        const saved = await selectAddress(target, this.previous, owners,
           (step: string) => this.session === id ? this.ask(step) : Promise.resolve('cancel'))
         if (this.session !== id || !saved) { library.close(); return }
         this.remember(saved)
@@ -318,16 +329,31 @@ struct Index {
       this.selected = this.book.items()
       this.supportsAlbums = albumCapable()
       library.setOwner(owner)
-      this.queue = backupFor(this.ctx, library, owner, (view: TransferView) => {
-        if (this.session === id) {
-          const newlyFailed = view.phase === 'failed' &&
-            (this.transfer.phase !== 'failed' || this.transfer.message !== view.message)
-          this.transfer = view
-          if (newlyFailed && !library?.demo && view.message && isSessionExpired(new Error(view.message))) {
-            this.promptReauth('backup')
-          }
+      if (backupAvailable) {
+        try {
+          const queue = await backupFor(this.ctx, library, owner, (view: TransferView) => {
+            if (this.session === id) {
+              const newlyFailed = view.phase === 'failed' &&
+                (this.transfer.phase !== 'failed' || this.transfer.message !== view.message)
+              this.transfer = view
+              if (newlyFailed && !library?.demo && view.message && isSessionExpired(new Error(view.message))) {
+                this.promptReauth('backup')
+              }
+            }
+          })
+          if (this.session !== id) { queue.close(); library.close(); return }
+          this.queue = queue
+        } catch (_) {
+          if (this.session !== id) { library.close(); return }
+          backupAvailable = false
         }
-      })
+      }
+      if (!backupAvailable) {
+        this.queue = undefined
+        const unavailable = new TransferView()
+        unavailable.phase = 'unavailable'
+        this.transfer = unavailable
+      }
       this.checkTimer = setInterval(() => { if (id === this.session && this.foreground) this.queue?.check() }, 300000)
       this.library = library
       this.connected = true
@@ -392,7 +418,7 @@ struct Index {
     this.library = undefined
     this.book?.clear()
     if (!wasDemo) {
-      forgetBackup(this.ctx.filesDir)
+      forgetBackup(this.ctx).catch(() => { this.toast('未能清除本机备份记录，请检查设备存储') })
       discard(this.ctx.filesDir + '/highlights.json')
       discard(this.ctx.filesDir + '/highlights.json.tmp')
       this.account = ''

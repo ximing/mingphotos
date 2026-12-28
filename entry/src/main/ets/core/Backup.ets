@@ -1,17 +1,17 @@
 import { common, bundleManager } from '@kit.AbilityKit'
 import { BusinessError } from '@kit.BasicServicesKit'
-import { util } from '@kit.ArkTS'
-import { fileIo as fs } from '@kit.CoreFileKit'
+import { closeCatalog, openBackup } from './BackupStore'
+import { BackupCatalog } from './Catalog'
 import { connection } from '@kit.NetworkKit'
 import { Phone } from './Phone'
-import { Library, saveFile, discard } from './Media'
+import { Library } from './Media'
 import type { AssetAlbum, AssetFile, AssetRef } from './Asset'
 import { PersonalPhotos } from './Personal'
 import { SpaceIndex } from './Sync'
 import type { VerifiedCopy } from './Sync'
 import { compareExport, compareReceipt, previousBackup, uploadOriginal } from './NasBackup'
-import type { BackupPort, BackupHistory, BackupRow, Reconciler } from './Queue'
-import { BackupConfig, BackupQueue, forOwner, TransferView } from './Queue'
+import type { BackupPort, Reconciler } from './Queue'
+import { BackupConfig, BackupQueue, TransferView } from './Queue'
 import { recordDiag } from './Diag'
 
 function errCode(err: BusinessError): string {
@@ -33,82 +33,15 @@ export function albumCapable(): boolean {
   return false
 }
 
-export function forgetBackup(root: string): void {
-  discard(root + '/mobile-history.jsonl')
-  discard(root + '/mobile-history.jsonl.tmp')
-  discard(root + '/mobile-backup.json')
-  discard(root + '/mobile-backup.json.tmp')
-}
-
-// One record per verified asset, independent of the last hand-picked batch
-// and album checkpoint. Append instead of rewriting the entire library on every photo.
-class FileHistory implements BackupHistory {
-  private file: string
-  private header: string
-  private initialized: boolean = false
-
-  constructor(root: string, owner: string) {
-    this.file = root + '/mobile-history.jsonl'
-    this.header = JSON.stringify(owner)
-  }
-
-  read(): BackupRow[] {
-    let lines: string[]
-    try {
-      if (!fs.accessSync(this.file)) return []
-      lines = fs.readTextSync(this.file).split('\n')
-    } catch (err) {
-      recordDiag('Backup', 'history.read', errCode(err as BusinessError))
-      throw new Error('无法读取备份记录')
-    }
-    if (lines[0] !== this.header) {
-      discard(this.file)
-      return []
-    }
-    this.initialized = true
-    const rows: BackupRow[] = []
-    for (let i = 1; i < lines.length; i++) {
-      if (!lines[i]) continue
-      try { rows.push(JSON.parse(lines[i]) as BackupRow) }
-      catch (_) { recordDiag('Backup', 'history', 'incomplete entry') }
-    }
-    return rows
-  }
-
-  append(row: BackupRow): void {
-    try {
-      if (!this.initialized) {
-        if (fs.accessSync(this.file)) throw new Error('旧记录无法读取')
-        const tmp = this.file + '.tmp'
-        saveFile(tmp, this.header)
-        if (fs.readTextSync(tmp) !== this.header) throw new Error('写入失败')
-        fs.renameSync(tmp, this.file)
-        this.initialized = true
-      }
-      // A leading newline isolates any incomplete write left by an interrupted session.
-      const data = new util.TextEncoder().encodeInto('\n' + JSON.stringify(row))
-      const file = fs.openSync(this.file, fs.OpenMode.WRITE_ONLY | fs.OpenMode.APPEND)
-      try {
-        if (fs.writeSync(file.fd, data.buffer as ArrayBuffer) !== data.byteLength) throw new Error('写入未完成')
-        fs.fsyncSync(file.fd)
-      } finally { fs.closeSync(file) }
-    } catch (err) {
-      discard(this.file + '.tmp')
-      recordDiag('Backup', 'history.append', errCode(err as BusinessError))
-      throw new Error('无法写入备份记录')
-    }
-  }
-}
-
 class PersonalSync implements Reconciler {
   private index: SpaceIndex
   private library: Library
 
-  constructor(library: Library, phone: Phone) {
+  constructor(library: Library, phone: Phone, catalog: BackupCatalog) {
     if (!library.api || !library.wire) throw new Error('请先连接群晖')
     const source = new PersonalPhotos(library.api, library.wire)
     this.library = library
-    this.index = new SpaceIndex(source)
+    this.index = new SpaceIndex(source, catalog)
     library.local.read = (item: AssetRef) => phone.current(item)
     library.local.folder = (id: number) => source.folder(id)
     library.local.verify = (path: string, size: number, sum: string) => compareReceipt(library, path, size, sum)
@@ -129,6 +62,8 @@ class PersonalSync implements Reconciler {
     this.library.local.remember(item, copy)
   }
 
+  finish(): void { this.index.release() }
+
   forget(item: AssetRef, path: string): void {
     this.library.local.forget(item, path)
   }
@@ -136,30 +71,14 @@ class PersonalSync implements Reconciler {
 
 class Handset implements BackupPort {
   sync: Reconciler
-  history: BackupHistory
+  history: BackupCatalog
   private phone: Phone
   private library: Library
-  private file: string
-  constructor(ctx: common.UIAbilityContext, library: Library, owner: string) {
-    this.history = new FileHistory(ctx.filesDir, owner)
+  constructor(ctx: common.UIAbilityContext, library: Library, catalog: BackupCatalog) {
+    this.history = catalog
     this.phone = new Phone(ctx)
-    this.sync = new PersonalSync(library, this.phone)
+    this.sync = new PersonalSync(library, this.phone, catalog)
     this.library = library
-    this.file = ctx.filesDir + '/mobile-backup.json'
-  }
-
-  start(owner: string): BackupConfig {
-    let previous = new BackupConfig()
-    try {
-      const saved = JSON.parse(fs.readTextSync(this.file)) as BackupConfig
-      if (saved && saved.owner === owner) previous = saved
-      else discard(this.file)
-    } catch (err) {
-      recordDiag('Backup', 'start.read', errCode(err as BusinessError))
-    }
-    const cfg = forOwner(previous, owner)
-    if (!albumCapable()) cfg.automatic = false
-    return cfg
   }
 
   async pick(moving: boolean): Promise<AssetRef[]> { return this.phone.pick(moving) }
@@ -177,7 +96,7 @@ class Handset implements BackupPort {
 
   async prepare(ref: AssetRef): Promise<AssetFile[]> { return this.phone.prepare(ref) }
   release(files: AssetFile[]): void { this.phone.release(files) }
-  close(): void { this.library.local.clear(); this.phone.close() }
+  close(): void { this.library.local.clear(); this.phone.close(); closeCatalog(this.history) }
 
   wireless(): boolean {
     try {
@@ -189,17 +108,8 @@ class Handset implements BackupPort {
     }
   }
 
-  store(cfg: BackupConfig): void {
-    const tmp = this.file + '.tmp'
-    const payload = JSON.stringify(cfg)
-    try {
-      saveFile(tmp, payload)
-      if (fs.readTextSync(tmp) !== payload) throw new Error('备份进度写入不完整')
-      fs.renameSync(tmp, this.file)
-    } catch (err) {
-      recordDiag('Backup', 'store', errCode(err as BusinessError))
-      throw err as Error
-    }
+  store(cfg: BackupConfig, resetAlbum: boolean = false): void {
+    this.history.save(cfg, resetAlbum)
   }
 
   async send(f: AssetFile, stamp: number, pair: string, progress: (sent: number) => void,
@@ -265,9 +175,18 @@ class Practice implements BackupPort {
   }
 }
 
-export function backupFor(ctx: common.UIAbilityContext, library: Library, owner: string,
-  report: (v: TransferView) => void): BackupQueue {
+export async function backupFor(ctx: common.UIAbilityContext, library: Library, owner: string,
+  report: (v: TransferView) => void): Promise<BackupQueue> {
   if (library.demo) return new BackupQueue(new Practice(), new BackupConfig(), report)
-  const port = new Handset(ctx, library, owner)
-  return new BackupQueue(port, port.start(owner), report)
+  const saved = await openBackup(ctx, owner)
+  if (!albumCapable()) saved.config.automatic = false
+  let port: Handset | undefined = undefined
+  try {
+    port = new Handset(ctx, library, saved.catalog)
+    return new BackupQueue(port, saved.config, report)
+  } catch (err) {
+    if (port) port.close()
+    else closeCatalog(saved.catalog)
+    throw err as Error
+  }
 }

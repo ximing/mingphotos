@@ -18,13 +18,37 @@ struct HistoryList {
   @State private query: string = ''
   @State private matches: number = 0
   private source: Feed<BackupRow> = new Feed<BackupRow>()
+  private scroller: Scroller = new Scroller()
+  private readonly pageSize: number = 60
+  @State private pageNo: number = 0
+  @State private unavailable: boolean = false
 
   aboutToAppear(): void { this.reload() }
 
   reload(): void {
-    const rows = this.tasks ? this.queue?.tasks(this.query, this.filter) ?? [] : this.queue?.history(this.query) ?? []
-    this.matches = rows.length
-    this.source.update(rows)
+    this.unavailable = false
+    try {
+      if (this.tasks) {
+        const rows = this.queue?.tasks(this.query, this.filter) ?? []
+        this.matches = rows.length
+        this.source.update(rows)
+        return
+      }
+      this.matches = this.queue?.historyCount(this.query) ?? 0
+      this.pageNo = Math.min(this.pageNo, Math.max(0, Math.ceil(this.matches / this.pageSize) - 1))
+      const rows = this.queue?.history(this.query, this.pageNo * this.pageSize, this.pageSize) ?? []
+      this.source.update(rows)
+    } catch (_) {
+      this.matches = 0
+      this.unavailable = true
+      this.source.update([])
+    }
+  }
+
+  private changePage(page: number): void {
+    this.pageNo = page
+    this.reload()
+    this.scroller.scrollEdge(Edge.Top)
   }
 
   private status(row: BackupRow): string {
@@ -59,7 +83,7 @@ struct HistoryList {
           Text(label).height(40).textAlign(TextAlign.Center).layoutWeight(1).fontSize(15).borderRadius(18)
             .fontWeight(FontWeight.Medium).fontColor($r('app.color.brand_text'))
             .backgroundColor(this.tasks === (index === 0) ? $r('app.color.bg_surface') : Color.Transparent)
-            .onClick(() => { this.tasks = index === 0; this.filter = ''; this.reload() })
+            .onClick(() => { this.tasks = index === 0; this.filter = ''; this.changePage(0) })
         })
       }.width('100%').padding(4).backgroundColor($r('app.color.bg_chip')).borderRadius(22)
       TextInput({ text: this.query, placeholder: '按文件名查找' })
@@ -67,7 +91,7 @@ struct HistoryList {
         .fontColor($r('app.color.text_primary')).placeholderColor($r('app.color.text_muted'))
         .caretColor($r('app.color.brand_accent')).onChange((text: string) => {
           this.query = text
-          this.reload()
+          this.changePage(0)
         })
       if (this.tasks) {
         Row({ space: 5 }) {
@@ -81,7 +105,7 @@ struct HistoryList {
       Text(this.tasks ? '当前列表 ' + this.matches + ' 项' :
         (this.query ? '匹配 ' + this.matches : '已核验 ' + this.count) + ' 项。记录显示校验时的结果。')
         .fontSize(13).fontColor($r('app.color.text_muted')).width('100%')
-      List({ space: 10 }) {
+      List({ space: 10, scroller: this.scroller }) {
         LazyForEach(this.source, (row: BackupRow) => {
           ListItem() {
             Column({ space: 6 }) {
@@ -97,11 +121,23 @@ struct HistoryList {
         }, (row: BackupRow) => row.key + '-' + row.verifiedAt + row.status)
         if (!this.matches) {
           ListItem() {
-            Text(this.tasks ? '没有符合条件的任务' : this.count ? '没有匹配的备份记录' : '照片或视频通过群晖校验后，会显示在这里。')
+            Text(this.unavailable ? '备份记录暂时无法读取，请稍后重试' : this.tasks ? '没有符合条件的任务' : this.count ? '没有匹配的备份记录' : '照片或视频通过群晖校验后，会显示在这里。')
               .width('100%').textAlign(TextAlign.Center).padding(30).fontSize(14).fontColor($r('app.color.text_muted'))
           }
         }
       }.width('100%').layoutWeight(1).scrollBar(BarState.Auto)
+      if (!this.tasks && this.matches > this.pageSize) {
+        Row({ space: 10 }) {
+          Button('上一页').height(38).fontSize(14).enabled(this.pageNo > 0)
+            .fontColor($r('app.color.brand_text')).backgroundColor($r('app.color.bg_chip'))
+            .onClick(() => this.changePage(this.pageNo - 1))
+          Text((this.pageNo + 1) + ' / ' + Math.ceil(this.matches / this.pageSize))
+            .fontSize(14).fontColor($r('app.color.text_secondary')).textAlign(TextAlign.Center).layoutWeight(1)
+          Button('下一页').height(38).fontSize(14).enabled((this.pageNo + 1) * this.pageSize < this.matches)
+            .fontColor($r('app.color.brand_text')).backgroundColor($r('app.color.bg_chip'))
+            .onClick(() => this.changePage(this.pageNo + 1))
+        }.width('100%')
+      }
     }.width('100%').height('100%').constraintSize({ maxWidth: 840 }).padding(15)
   }
 }
@@ -456,7 +492,12 @@ export struct BackupPane {
   }
 
   build() {
-    if (this.showHistory) {
+    if (this.state.phase === 'unavailable') {
+      Column({ space: 12 }) {
+        Text('备份记录暂时无法读取').fontSize(18).fontWeight(FontWeight.Bold).fontColor($r('app.color.text_primary'))
+        this.hint('备份已暂停。请检查本机剩余空间后重新打开映日。浏览照片不受影响。')
+      }.width('100%').padding(24)
+    } else if (this.showHistory) {
       HistoryList({ queue: this.queue, count: this.state.historyCount, tasks: this.tasks,
         revision: this.state.revision, phase: this.state.phase, currentKey: this.state.currentKey,
         activity: this.state.activity })

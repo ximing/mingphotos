@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { pathToFileURL, fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
+import { relationalStore, savedRows } from './rdb-fixture.mjs'
 import { companionName, fileExtension, photoStamp } from '../entry/src/main/ets/core/Asset.ts'
 
 // Test the actual non-UI ArkTS class with synthetic camera, picker, and file APIs.
@@ -69,6 +70,7 @@ const ph = {
   }
 }
 const io = {
+  readLinesSync:p=>fs.readFileSync(p,'utf8').split('\n').values(),
   OpenMode: {READ_ONLY:0, APPEND:fs.constants.O_APPEND, CREATE:fs.constants.O_CREAT, WRITE_ONLY:fs.constants.O_WRONLY, TRUNC:fs.constants.O_TRUNC},
   openSync:(p,flags)=>({fd:fs.openSync(p,flags)}), closeSync:f=>fs.closeSync(f.fd),
   writeSync:(fd,data)=>fs.writeSync(fd,data instanceof ArrayBuffer ? new Uint8Array(data) : data),
@@ -84,6 +86,7 @@ const io = {
   copyFile: async (fd, file) => fs.writeFileSync(file, state.short ? fd.subarray(1) : fd)
 }
 globalThis.mingAssetKit = {
+  relationalStore,
   bundleManager: {BundleFlag:{GET_BUNDLE_INFO_WITH_REQUESTED_PERMISSION:16},
     getBundleInfoForSelfSync:()=>({reqPermissionDetails:state.acl?[{name:'ohos.permission.READ_IMAGEVIDEO'}]:[]})},
   connection: {getDefaultNetSync:()=>1,NetBearType:{BEARER_WIFI:1},getNetCapabilitiesSync:()=>({bearerTypes:[1]})},
@@ -121,7 +124,7 @@ registerHooks({
   },
   load(url, ctx, next) {
     if(url==='mock:asset-kit') return {format:'module',shortCircuit:true,source:
-      'export const {connection,bundleManager,rcp,deviceInfo,abilityAccessCtrl,dataSharePredicates,fileIo,fileUri,hash,statfs,photoAccessHelper,util}=globalThis.mingAssetKit; export const common={},Permissions={},BusinessError={}'}
+      'export const {relationalStore,connection,bundleManager,rcp,deviceInfo,abilityAccessCtrl,dataSharePredicates,fileIo,fileUri,hash,statfs,photoAccessHelper,util}=globalThis.mingAssetKit; export const common={},Permissions={},BusinessError={}'}
     if(url.endsWith('.ets')) return {format:'module',shortCircuit:true,
       source:stripTypeScriptTypes(fs.readFileSync(new URL(url),'utf8'))}
     return next(url,ctx)
@@ -348,7 +351,7 @@ test('picker to queue to NAS transfer: verifies both live resources, cleans stag
   }
   const {LocalPhotos}=await import('../entry/src/main/ets/core/Sync.ts')
   const client={demo:false,wire,local:new LocalPhotos(),api:{headers:()=>({}),mediaEndpoint:()=>'https://example.test/webapi/entry.cgi'}}
-  const queue=backupFor(state.ctx,client,'my-account',s=>snapshot=s)
+  const queue=await backupFor(state.ctx,client,'my-account',s=>snapshot=s)
   await queue.chooseAlbum()
   assert.equal(state.requests,0)
   assert.equal(snapshot.phase,'idle')
@@ -366,12 +369,16 @@ test('picker to queue to NAS transfer: verifies both live resources, cleans stag
   assert.deepEqual(snapshot.rows.map(r=>r.status),['saved','saved','saved'])
   assert.equal(photo.split('.')[0],video.split('.')[0])
   assert.deepEqual(fs.readdirSync(stage),[])
-  assert.ok(!fs.readFileSync(path.join(root,'mobile-backup.json'),'utf8').includes('file://'))
   const journal=path.join(root,'mobile-history.jsonl')
-  assert.doesNotMatch(fs.readFileSync(journal,'utf8'),/file:|backup-stage|picker:|export-/)
-  fs.appendFileSync(journal,'\n{"broken":')
+  const [configs,receipts]=savedRows(root)
+  assert.equal(receipts.length,3)
+  assert.equal(fs.existsSync(journal),false)
+  assert.equal(fs.existsSync(path.join(root,'mobile-backup.json')),false)
+  assert.doesNotMatch(JSON.stringify([configs,receipts]),/file:|backup-stage|picker:|export-/)
+  // A leftover file after the database commit cannot override durable state.
+  fs.writeFileSync(journal,JSON.stringify('my-account')+'\n{"broken":')
   queue.close()
-  const reopened=backupFor(state.ctx,client,'my-account',s=>snapshot=s)
+  const reopened=await backupFor(state.ctx,client,'my-account',s=>snapshot=s)
   assert.equal(snapshot.historyCount,3)
   assert.equal(reopened.history('合照')[0].targets.length,2)
   const opened=state.fdClosed
@@ -391,12 +398,12 @@ test('picker to queue to NAS transfer: verifies both live resources, cleans stag
   await reopened.run()
   assert.equal(writes,4)
   reopened.close()
-  const afterEdit=backupFor(state.ctx,client,'my-account',s=>snapshot=s)
+  const afterEdit=await backupFor(state.ctx,client,'my-account',s=>snapshot=s)
   assert.equal(snapshot.historyCount,4)
   afterEdit.close()
   state.acl=true
   assert.equal(albumCapable(),true)
-  const next=backupFor(state.ctx,client,'different-account',s=>snapshot=s)
+  const next=await backupFor(state.ctx,client,'different-account',s=>snapshot=s)
   assert.equal(snapshot.last,0)
   assert.equal(snapshot.historyCount,0)
   assert.equal(fs.existsSync(journal),false)
@@ -449,7 +456,7 @@ test('a new handset can match a personal photo from another folder without uploa
   }
   const client={demo:false,wire,local:new LocalPhotos(),api:{headers:()=>({}),mediaEndpoint:()=>'https://example.test/webapi/entry.cgi'}}
   let snapshot
-  const q=backupFor(state.ctx,client,'isolated',s=>snapshot=s)
+  const q=await backupFor(state.ctx,client,'isolated',s=>snapshot=s)
   t.after(()=>q.close())
   await q.pick()
   await q.inspect()
@@ -461,11 +468,84 @@ test('a new handset can match a personal photo from another folder without uploa
   assert.equal(snapshot.phase,'done')
   assert.deepEqual(q.history()[0].targets,[remote])
   assert.deepEqual(fs.readdirSync(stage),[])
-  assert.doesNotMatch(fs.readFileSync(path.join(root,'mobile-history.jsonl'),'utf8'),/file:|backup-stage|picker:|export-/)
+  assert.doesNotMatch(JSON.stringify(savedRows(root)),/file:|backup-stage|picker:|export-/)
   assert.equal(await client.local.original(frameFrom(photo,false)),asset.uri)
   assert.equal(await client.local.original(frameFrom(photo,true)),'')
   asset.modified++
   assert.equal(await client.local.original(frameFrom(photo,false)),'')
   assert.deepEqual(calls,['getinfo','start','status'])
   assert.equal(state.requests,0)
+})
+
+test('legacy receipts migrate once, tolerate a broken line, retain the newest state and clear on logout', async t=>{
+  const {root}=setup(t)
+  state.ctx.filesDir=root
+  const {openBackup,closeCatalog,backupOwner,forgetBackup}=await import('../entry/src/main/ets/core/BackupStore.ets')
+  const owner='sample'
+  const row={key:'old',name:'old.jpg',bytes:7,moving:false,status:'saved',verifiedAt:100,
+    targets:['/home/Photos/MobileBackup/映日/2026/01/old.jpg']}
+  const gone={...row,key:'gone',name:'gone.jpg'}
+  const config=path.join(root,'mobile-backup.json')
+  const journal=path.join(root,'mobile-history.jsonl')
+  fs.writeFileSync(config,JSON.stringify({owner,manual:[gone],wifi:false,album:'A',label:'Album',
+    revisions:['old','inherited','gone'],checkpoint:'old',baseline:['excluded']}))
+  fs.writeFileSync(journal,[JSON.stringify(owner),JSON.stringify(row),'{"bad":',JSON.stringify({...row,verifiedAt:200}),
+    JSON.stringify(gone),JSON.stringify({...gone,status:'missing',targets:[]})].join('\n'))
+  const saved=await openBackup(state.ctx,owner)
+  assert.equal(saved.config.wifi,false)
+  assert.equal(saved.catalog.total,1)
+  assert.equal(saved.catalog.page('',0,10)[0].verifiedAt,200)
+  const set=saved.catalog.lookup(['old','inherited','gone','excluded'])
+  assert.deepEqual([...set.legacy],['inherited'])
+  assert.ok(set.excluded.has('excluded'))
+  assert.ok(set.missing.has('gone'))
+  assert.equal(fs.existsSync(config)||fs.existsSync(journal),false)
+  closeCatalog(saved.catalog)
+  assert.equal(await backupOwner(state.ctx),owner)
+  await forgetBackup(state.ctx)
+  assert.equal(fs.existsSync(path.join(root,'mobile-backup.db')),false)
+})
+
+test('a failed migration leaves the old files intact and rolls back partial work so retry can succeed', async t=>{
+  const {root}=setup(t)
+  state.ctx.filesDir=root
+  const {openBackup,backupOwner}=await import('../entry/src/main/ets/core/BackupStore.ets')
+  const row={key:'sample',name:'old.jpg',bytes:7,moving:false,status:'saved',verifiedAt:100,
+    targets:['/home/Photos/MobileBackup/映日/2026/01/old.jpg']}
+  const journal=path.join(root,'mobile-history.jsonl')
+  const text=JSON.stringify('sample')+'\n'+JSON.stringify(row)
+  fs.writeFileSync(journal,text)
+  const original=io.readLinesSync
+  io.readLinesSync=p=>{
+    const lines=original(p)
+    return {next(){const next=lines.next();if(next.done)throw Error('read failed');return next}}
+  }
+  try {await assert.rejects(openBackup(state.ctx,'sample'),/原记录已保留/)}
+  finally {io.readLinesSync=original}
+  assert.equal(fs.readFileSync(journal,'utf8'),text)
+  assert.equal(await backupOwner(state.ctx),'')
+  assert.equal(savedRows(root)[1].length,0)
+  const retried=await openBackup(state.ctx,'sample')
+  assert.equal(retried.catalog.total,1)
+  assert.equal(fs.existsSync(journal),false)
+  await retried.catalog.close()
+})
+
+test('demo avoids opening a database, and another owner never receives old receipts, exclusions or NAS hints', async t=>{
+  const {root}=setup(t)
+  state.ctx.filesDir=root
+  const {openBackup}=await import('../entry/src/main/ets/core/BackupStore.ets')
+  const demo=await backupFor(state.ctx,{demo:true},'demo',()=>{})
+  demo.close()
+  assert.equal(fs.existsSync(path.join(root,'mobile-backup.db')),false)
+  const first=await openBackup(state.ctx,'first')
+  first.catalog.cache([{id:1,filename:'x.jpg',type:'photo',folder_id:9,filesize:7,time:1}],1)
+  first.config.baseline=['old']
+  first.catalog.save(first.config,true)
+  await first.catalog.close()
+  const second=await openBackup(state.ctx,'second')
+  assert.equal(second.catalog.previousOwner(),'second')
+  assert.deepEqual(second.catalog.candidates(['x.jpg']),[])
+  assert.equal(second.catalog.lookup(['old']).excluded.size,0)
+  await second.catalog.close()
 })

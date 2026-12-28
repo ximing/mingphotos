@@ -9,6 +9,12 @@ export interface PhotoSource {
   folder(id: number): Promise<string>
 }
 
+export interface CandidateStore {
+  candidates(names: string[]): PhotoRow[]
+  cache(page: PhotoRow[], token: number): void
+  finish(ranges: TimeWindow[], token: number): void
+}
+
 export interface VerifiedCopy {
   targets: string[]
   checksum: string
@@ -69,12 +75,74 @@ export class SpaceIndex {
   private folders: Map<number, string> = new Map()
   private ready: boolean = false
 
-  constructor(source: PhotoSource) { this.source = source }
+  private store?: CandidateStore
+  private hints?: SpaceIndex
+  private proceed?: (n: number) => boolean
+  private cached: Set<string> = new Set()
+
+  constructor(source: PhotoSource, store?: CandidateStore) {
+    this.source = source
+    this.store = store
+  }
+
+  private add(row: PhotoRow): void {
+    const list = this.rows.get(row.filename) ?? []
+    list.push(row)
+    this.rows.set(row.filename, list)
+  }
+
+  private async fromCache(items: AssetRef[], proceed: (n: number) => boolean): Promise<AssetRef[]> {
+    if (!this.store || !items.length) return items
+    const hints = new SpaceIndex(this.source)
+    this.hints = hints
+    const names = new Set<string>()
+    for (const item of items) {
+      names.add(item.name)
+      if (item.isMoving) names.add(item.name.slice(0, item.name.lastIndexOf('.')) + '.mp4')
+    }
+    const all = Array.from(names)
+    for (let n = 0; n < all.length; n += 80) {
+      if (n && n % 800 === 0) {
+        await new Promise<void>((resume: () => void) => { setTimeout(resume, 0) })
+        if (!proceed(0)) return items
+      }
+      for (const row of this.store.candidates(all.slice(n, n + 80))) hints.add(row)
+    }
+    const missing: AssetRef[] = []
+    for (const item of items) {
+      const matches = hints.rows.get(item.name)
+      if (matches?.some((r: PhotoRow) => sameTime(item.stamp, r.time) && (!item.size || r.filesize === item.size))) {
+        this.cached.add(item.key)
+      } else missing.push(item)
+    }
+    return missing
+  }
+
+  release(): void {
+    this.ready = false
+    this.hints = undefined
+    this.proceed = undefined
+    this.cached.clear()
+    this.rows.clear()
+    this.folders.clear()
+  }
 
   // One paginated pass for the batch, retaining only plausible names. An
   // interrupted or malformed listing is never equivalent to an empty NAS.
   async scan(items: AssetRef[], proceed: (n: number) => boolean): Promise<boolean> {
-    this.ready = false
+    this.release()
+    this.proceed = proceed
+    if (this.store && !proceed(0)) return false
+    const missing = await this.fromCache(items, proceed)
+    if (!missing.length) {
+      this.ready = proceed(0)
+      return this.ready
+    }
+    return this.refresh(missing, proceed)
+  }
+
+  private async refresh(items: AssetRef[], proceed: (n: number) => boolean): Promise<boolean> {
+    const token = Date.now() * 1000 + Math.floor(Math.random() * 1000)
     this.rows.clear()
     this.folders.clear()
     const wanted = new Set<string>()
@@ -100,14 +168,18 @@ export class SpaceIndex {
           !Number.isFinite(row.time) || !Number.isSafeInteger(row.filesize) || !row.filesize || row.filesize < 0) {
           throw new Error('同名文件缺少目录、时间或大小，暂时无法核对')
         }
-        const list = this.rows.get(row.filename) ?? []
-        list.push(row)
-        this.rows.set(row.filename, list)
+        this.add(row)
+      }
+      if (this.store) {
+        if (!proceed(offset + page.length)) return false
+        this.store.cache(page, token)
       }
       offset += page.length
     }
-    this.ready = proceed(offset)
-    return this.ready
+    if (!proceed(offset)) return false
+    this.store?.finish(ranges, token)
+    this.ready = true
+    return true
   }
 
   private async location(row: PhotoRow): Promise<string> {
@@ -126,11 +198,32 @@ export class SpaceIndex {
     if (files.length !== (item.isMoving ? 2 : 1) || files[0].name !== item.name) {
       throw new Error('所选原件与导出文件不一致')
     }
+    if (this.hints && this.cached.has(item.key)) {
+      // The folder is resolved live. If the old folder has disappeared, or
+      // its content differs, refresh the index before considering any upload.
+      let staleFolder = false
+      const copy = await this.hints.match(item, files, verify, () => { staleFolder = true })
+      if (copy && !staleFolder) return copy
+      const fresh = new SpaceIndex(this.source, this.store)
+      if (!this.proceed || !await fresh.refresh([item], this.proceed)) throw new Error('核对已中断，未上传')
+      return fresh.match(item, files, verify)
+    }
+    return this.match(item, files, verify)
+  }
+
+  private async match(item: AssetRef, files: AssetFile[],
+    verify: (file: AssetFile, path: string) => Promise<string>, stale?: () => void): Promise<VerifiedCopy | undefined> {
     const first = files[0]
     const clip = files[1]
     for (const row of this.rows.get(first.name) ?? []) {
       if (row.filesize !== first.size || !sameTime(item.stamp, row.time)) continue
-      const path = await this.location(row)
+      let path: string
+      try { path = await this.location(row) }
+      catch (err) {
+        if (!stale) throw err as Error
+        stale()
+        return undefined
+      }
       const checksum = await verify(first, path)
       if (!checksum) continue
       const targets = [path]

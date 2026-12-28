@@ -1,0 +1,283 @@
+import { BackupConfig, BackupRow, HistoryBatch, forOwner, verifiedRow } from './Queue'
+import type { BackupHistory, HistoryIndex } from './Queue'
+import type { PhotoRow } from './Library'
+import type { TimeWindow } from './Discovery'
+import type { CandidateStore } from './Sync'
+
+// The platform adapter binds values and closes each result set. No paths,
+// filenames or search strings are interpolated into SQL.
+export type SqlArg = string | number | Uint8Array | null
+export interface CatalogSql {
+  run(sql: string, args: SqlArg[]): void
+  rows(sql: string, args: SqlArg[]): string[][]
+  begin(): void
+  commit(): void
+  rollback(): void
+  close(): Promise<void>
+}
+
+const revision = "CASE WHEN typeof(rev)='blob' THEN lower(hex(rev)) ELSE rev END"
+const columns = revision + ',name,bytes,moving,status,targets,checked,lower(hex(digest)),version,pass,' +
+  "coalesce((SELECT path FROM directories WHERE id=receipts.directory),'')"
+const fields = 'rev,name,bytes,moving,status,targets,checked,digest,version,pass,directory'
+const visible = "status IN ('saved','skipped')"
+const match = ' AND instr(lower(name),lower(?)) > 0'
+const writeReceipt = 'INSERT INTO receipts (' + fields + ') VALUES (?,?,?,?,?,?,?,?,?,?,?) ' +
+  'ON CONFLICT(rev) DO UPDATE SET name=excluded.name,bytes=excluded.bytes,moving=excluded.moving,' +
+  'status=excluded.status,targets=excluded.targets,checked=excluded.checked,digest=excluded.digest,' +
+  'version=excluded.version,pass=excluded.pass,directory=excluded.directory'
+
+// Keep raw digests in the database, but preserve non-hash keys from old clients.
+function binary(hex: string): Uint8Array {
+  const bytes = new Uint8Array(hex.length / 2)
+  for (let i = 0; i < bytes.length; i++) bytes[i] = parseInt(hex.slice(2 * i, 2 * i + 2), 16)
+  return bytes
+}
+
+function storedKey(key: string): SqlArg {
+  return /^[a-f0-9]{64}$/.test(key) ? binary(key) : key
+}
+
+function placeholders(count: number): string {
+  return '?,'.repeat(count).slice(0, -1)
+}
+
+function receipt(row: string[]): BackupRow {
+  const value = new BackupRow()
+  value.key = row[0]
+  value.name = row[1]
+  value.bytes = Number(row[2])
+  value.moving = row[3] === '1'
+  value.status = row[4]
+  if (row[10]) {
+    const names: string[] = row[5] ? JSON.parse(row[5]) as string[] : [value.name]
+    value.targets = names.map((name: string) => row[10] + '/' + name)
+  }
+  value.verifiedAt = Number(row[6])
+  value.checksum = row[7]
+  value.version = row[8]
+  value.pass = row[9]
+  if (value.status === 'missing') return value
+  const valid = verifiedRow(value)
+  if (!valid) throw new Error('本机备份记录不完整，无法确认此项目')
+  return valid
+}
+
+function imported(value: BackupRow): BackupRow | undefined {
+  if (value?.status === 'missing' && typeof value.key === 'string' &&
+    /^[0-9a-zA-Z_.-]{1,128}$/.test(value.key) && Array.isArray(value.targets) && !value.targets.length) {
+    const row = new BackupRow()
+    row.key = value.key
+    row.status = 'missing'
+    return row
+  }
+  return verifiedRow(value)
+}
+
+// One active owner per sandbox, just like the previous owner-scoped stores.
+// An account switch is confirmed by selectAddress before replacing any data.
+export class BackupCatalog implements BackupHistory, HistoryIndex, CandidateStore {
+  private db: CatalogSql
+  private owner: string = ''
+  private lastPath: string = ''
+  private lastDirectory: number = 0
+  total: number = 0
+  get index(): HistoryIndex { return this }
+
+  constructor(db: CatalogSql) {
+    this.db = db
+    db.run('CREATE TABLE IF NOT EXISTS settings (id INTEGER PRIMARY KEY, owner TEXT NOT NULL, config TEXT NOT NULL)', [])
+    db.run('CREATE TABLE IF NOT EXISTS directories (id INTEGER PRIMARY KEY,path TEXT NOT NULL UNIQUE)', [])
+    db.run('CREATE TABLE IF NOT EXISTS receipts (rev BLOB PRIMARY KEY,name TEXT NOT NULL,bytes INTEGER,moving INTEGER,' +
+      'status TEXT NOT NULL,targets TEXT NOT NULL,checked INTEGER,digest BLOB,version TEXT,pass TEXT,directory INTEGER)', [])
+    db.run('CREATE INDEX IF NOT EXISTS recent_receipts ON receipts(checked) WHERE ' + visible, [])
+    // Only pre-RDB checkpoints and deliberately excluded versions need a separate flag.
+    db.run('CREATE TABLE IF NOT EXISTS membership (rev BLOB PRIMARY KEY, excluded INTEGER NOT NULL) WITHOUT ROWID', [])
+    db.run('CREATE TABLE IF NOT EXISTS personal (id INTEGER PRIMARY KEY,name TEXT NOT NULL,' +
+      'folder INTEGER,stamp INTEGER,bytes INTEGER,kind TEXT,cache TEXT,seen INTEGER)', [])
+    db.run('CREATE INDEX IF NOT EXISTS candidate_names ON personal(name)', [])
+    db.run('CREATE INDEX IF NOT EXISTS candidate_days ON personal(stamp)', [])
+  }
+
+  previousOwner(): string {
+    return this.db.rows('SELECT owner FROM settings WHERE id=1', [])[0]?.[0] ?? ''
+  }
+
+  // The settings row is the migration marker. It commits together with the
+  // deduplicated receipts. An interrupted import can restart from the old files.
+  async start(owner: string, legacy: BackupConfig, next?: () => string | undefined): Promise<BackupConfig> {
+    if (!owner) throw new Error('无法确认本机备份账号')
+    this.owner = owner
+    const current = this.db.rows('SELECT owner,config FROM settings WHERE id=1', [])[0]
+    let config: BackupConfig
+    if (current && current[0] === owner) {
+      const stored = JSON.parse(current[1]) as BackupConfig
+      if (stored.owner !== owner) throw new Error('本机备份设置与账号不符')
+      config = forOwner(stored, owner)
+    } else {
+      config = forOwner(legacy, owner)
+      this.db.begin()
+      try {
+        this.lastPath = ''
+        this.db.run('DELETE FROM receipts', [])
+        this.db.run('DELETE FROM directories', [])
+        this.db.run('DELETE FROM membership', [])
+        this.db.run('DELETE FROM personal', [])
+        let lines = 0
+        while (next) {
+          const line = next()
+          if (line === undefined) break
+          if (!line.trim()) continue
+          let value: BackupRow
+          // Legacy writes could leave an incomplete line before the next entry.
+          try { value = JSON.parse(line) as BackupRow } catch (_) { continue }
+          const row = imported(value)
+          if (row) this.write(row)
+          if (++lines % 200 === 0) await new Promise<void>((resume: () => void) => { setTimeout(resume, 0) })
+        }
+        this.flags(config.revisions, false)
+        this.flags(config.baseline, true)
+        this.db.run('DELETE FROM membership WHERE excluded=0 AND rev IN (SELECT rev FROM receipts)', [])
+        this.settings(config)
+        this.db.commit()
+      } catch (err) {
+        this.db.rollback()
+        throw err as Error
+      }
+    }
+    config.revisions = []
+    config.baseline = []
+    config.checkpoint = ''
+    this.total = Number(this.db.rows('SELECT COUNT(*) FROM receipts WHERE ' + visible, [])[0][0])
+    return config
+  }
+
+  private flags(keys: string[], excluded: boolean): void {
+    for (let i = 0; i < keys.length; i += 200) {
+      const part = keys.slice(i, i + 200)
+      const group = excluded ? '(?,1),' : '(?,0),'
+      this.db.run('INSERT OR REPLACE INTO membership (rev,excluded) VALUES ' +
+        group.repeat(part.length).slice(0, -1), part.map(storedKey))
+    }
+  }
+
+  private settings(cfg: BackupConfig): void {
+    const compact = forOwner(cfg, this.owner)
+    compact.baseline = []
+    compact.revisions = []
+    compact.checkpoint = ''
+    this.db.run('INSERT OR REPLACE INTO settings (id,owner,config) VALUES (1,?,?)',
+      [this.owner, JSON.stringify(compact)])
+  }
+
+  save(cfg: BackupConfig, resetAlbum: boolean): void {
+    if (cfg.owner !== this.owner) throw new Error('本机备份账号已变更')
+    if (!resetAlbum && !cfg.baseline.length) {
+      this.settings(cfg)
+      return
+    }
+    this.db.begin()
+    try {
+      if (resetAlbum) this.db.run('DELETE FROM membership', [])
+      this.flags(cfg.baseline, true)
+      this.settings(cfg)
+      this.db.commit()
+    } catch (err) {
+      this.db.rollback()
+      throw err as Error
+    }
+  }
+
+  private write(row: BackupRow): void {
+    let directory = 0
+    let targets = ''
+    if (row.targets.length) {
+      const path = row.targets[0].slice(0, row.targets[0].lastIndexOf('/'))
+      if (path !== this.lastPath) {
+        this.db.run('INSERT OR IGNORE INTO directories (path) VALUES (?)', [path])
+        this.lastDirectory = Number(this.db.rows('SELECT id FROM directories WHERE path=?', [path])[0][0])
+        this.lastPath = path
+      }
+      directory = this.lastDirectory
+      const names = row.targets.map((file: string) => file.slice(path.length + 1))
+      if (names.length !== 1 || names[0] !== row.name) targets = JSON.stringify(names)
+    }
+    this.db.run(writeReceipt, [storedKey(row.key), row.name, row.bytes, row.moving ? 1 : 0, row.status,
+      targets, row.verifiedAt, row.checksum ? binary(row.checksum) : null, row.version, row.pass, directory])
+  }
+
+  append(row: BackupRow): void {
+    const valid = imported(row)
+    if (!valid) throw new Error('备份校验不完整，进度未更新')
+    const old = this.db.rows('SELECT status FROM receipts WHERE rev=?', [storedKey(valid.key)])[0]
+    this.write(valid)
+    const before = old && old[0] !== 'missing' ? 1 : 0
+    this.total += (valid.status === 'missing' ? 0 : 1) - before
+  }
+
+  lookup(keys: string[]): HistoryBatch {
+    const result = new HistoryBatch()
+    if (!keys.length) return result
+    const args = keys.map(storedKey)
+    const clause = ' WHERE rev IN (' + placeholders(keys.length) + ')'
+    for (const data of this.db.rows('SELECT ' + columns + ' FROM receipts' + clause, args)) {
+      const row = receipt(data)
+      if (row.status === 'missing') result.missing.add(row.key)
+      else result.records.set(row.key, row)
+    }
+    for (const pair of this.db.rows('SELECT ' + revision + ',excluded FROM membership' + clause, args)) {
+      if (pair[1] === '1') result.excluded.add(pair[0])
+      else result.legacy.add(pair[0])
+    }
+    return result
+  }
+
+  count(query: string): number {
+    if (!query.trim()) return this.total
+    return Number(this.db.rows('SELECT COUNT(*) FROM receipts WHERE ' + visible + match, [query.trim()])[0][0])
+  }
+
+  page(query: string, offset: number, limit: number): BackupRow[] {
+    const args: SqlArg[] = []
+    if (query.trim()) args.push(query.trim())
+    args.push(Math.max(1, Math.min(100, limit)), Math.max(0, offset))
+    return this.db.rows('SELECT ' + columns + ' FROM receipts WHERE ' + visible + (query.trim() ? match : '') +
+      ' ORDER BY checked DESC,rowid DESC LIMIT ? OFFSET ?', args).map(receipt)
+  }
+
+  candidates(names: string[]): PhotoRow[] {
+    if (!names.length) return []
+    const rows = this.db.rows('SELECT id,name,folder,stamp,bytes,kind,cache FROM personal WHERE name IN (' +
+      placeholders(names.length) + ')', names)
+    return rows.map((r: string[]): PhotoRow => {
+      return {id: Number(r[0]), filename: r[1], folder_id: Number(r[2]), time: Number(r[3]),
+        filesize: Number(r[4]), type: r[5], additional: {thumbnail: {cache_key: r[6]}}}
+    })
+  }
+
+  // Only retain fields needed to locate candidates. Stale or incomplete
+  // cached results never authorize a skip or decide a file is missing.
+  cache(page: PhotoRow[], token: number): void {
+    for (let i = 0; i < page.length; i += 80) {
+      const args: SqlArg[] = []
+      for (const r of page.slice(i, i + 80)) {
+        if (!r.folder_id || !r.filesize || !Number.isFinite(r.time)) continue
+        const cache = r.additional?.thumbnail?.cache_key ?? ''
+        args.push(r.id, r.filename, r.folder_id, r.time, r.filesize, r.type ?? '',
+          typeof cache === 'string' && cache.length <= 256 ? cache : '', token)
+      }
+      if (args.length) this.db.run('INSERT OR REPLACE INTO personal (id,name,folder,stamp,bytes,kind,cache,seen) VALUES ' +
+        '(?,?,?,?,?,?,?,?),'.repeat(args.length / 8).slice(0, -1), args)
+    }
+  }
+
+  finish(ranges: TimeWindow[], token: number): void {
+    if (!ranges.length) this.db.run('DELETE FROM personal WHERE seen<>?', [token])
+    for (const range of ranges) {
+      this.db.run('DELETE FROM personal WHERE stamp BETWEEN ? AND ? AND seen<>?',
+        [range.start_time, range.end_time, token])
+    }
+  }
+
+  close(): Promise<void> { return this.db.close() }
+}
