@@ -37,7 +37,7 @@ function makeQueue(source, config = new BackupConfig()) {
       const key = file.hash.slice(2)
       if (h.failKeys.has(key)) throw new Error('模拟坏文件导出失败')
       progress(file.size)
-      if (verified) verified('/home/Photos/MobileBackup/帧藏/2026/05/' + file.name)
+      if (verified) verified('/home/Photos/MobileBackup/zhencang/2026/05/' + file.name)
       return false
     }
   }

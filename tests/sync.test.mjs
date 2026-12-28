@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { BackupConfig, BackupQueue, forOwner } from '../entry/src/main/ets/core/Queue.ts'
 import { LocalPhotos, SpaceIndex, safePhotoPath } from '../entry/src/main/ets/core/Sync.ts'
-import { existingCopy, previousOriginal } from '../entry/src/main/ets/core/Upload.ts'
+import { existingCopy, previousOriginals } from '../entry/src/main/ets/core/Upload.ts'
 
 const stamp = 1768122817
 const sum = 'a'.repeat(32)
@@ -129,7 +129,7 @@ test('read-only checks validate the full digest and never send a file, including
   md5 = 'invalid'
   await assert.rejects(existingCopy(station,path,123),/校验/)
   present = false
-  assert.equal(await previousOriginal(station,'a.jpg',123,stamp*1000,'a'.repeat(64),''),'')
+  assert.deepEqual(await previousOriginals([{station,name:'a.jpg',size:123,digest:'a'.repeat(64)}],stamp*1000),[])
 })
 
 test('local display requires a matching personal version and a current grant, including after a cache change', async () => {
@@ -182,7 +182,7 @@ function device(items = [ref(),ref('b')]) {
     },
     send:async (file,stamp,pair,progress,verified)=>{
       h.sent.push(file.name)
-      verified('/home/Photos/MobileBackup/帧藏/2026/01/'+file.name,sum)
+      verified('/home/Photos/MobileBackup/zhencang/2026/01/'+file.name,sum)
       return false
     }
   }

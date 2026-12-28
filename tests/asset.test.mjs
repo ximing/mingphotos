@@ -434,7 +434,7 @@ test('picker to queue to NAS transfer: verifies both live resources, cleans stag
         const fields=body.fields
         assert.equal(fields.overwrite,'false')
         assert.equal(fields.api,'SYNO.FileStation.Upload')
-        assert.match(fields.path,/^\/home\/Photos\/MobileBackup\/帧藏\/\d{4}\/\d\d$/)
+        assert.match(fields.path,/^\/home\/Photos\/MobileBackup\/zhencang\/\d{4}\/\d\d$/)
         const key=fields.path+'/'+fields.file.remoteFileName
         assert.equal(files.has(key),false)
         files.set(key,fs.readFileSync(fields.file.contentOrPath))

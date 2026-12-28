@@ -7,10 +7,10 @@ import path from 'node:path'
 import { registerHooks, stripTypeScriptTypes } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { Photos } from '../entry/src/main/ets/core/Library.ts'
-import { backupFolder, storeOriginal } from '../entry/src/main/ets/core/Upload.ts'
+import { backupFolder, previousOriginals, storeOriginal } from '../entry/src/main/ets/core/Upload.ts'
 
 const when = new Date(2025, 0, 1, 0, 0, 1).getTime()
-const folder = '/home/Photos/MobileBackup/帧藏/2025/01'
+const folder = '/home/Photos/MobileBackup/zhencang/2025/01'
 const sha = data => createHash('sha256').update(data).digest('hex')
 const md5 = data => createHash('md5').update(data).digest('hex')
 const ok = data => ({ success: true, data })
@@ -32,7 +32,7 @@ function station(bytes = sample, files = new Map()) {
       if (params.method === 'getinfo') {
         assert.equal(params.api, 'SYNO.FileStation.List')
         const paths = JSON.parse(params.path)
-        assert.ok(paths.length === 1 || paths.length === 2)
+        assert.ok([1,2,4].includes(paths.length))
         assert.equal(params.additional, '["size"]')
         return ok({ files: paths.map(p => files.has(p)
           ? { path: p, isdir: false, additional: { size: files.get(p).length } }
@@ -66,7 +66,7 @@ const submit = (s, name = 'IMG_01.jpg', bytes = sample, pair = '') =>
 
 test('personal Photos only, capture month in local time and no untrusted path input', async () => {
   assert.equal(backupFolder(when), folder)
-  assert.equal(backupFolder(when - 2000), '/home/Photos/MobileBackup/帧藏/2024/12')
+  assert.equal(backupFolder(when - 2000), '/home/Photos/MobileBackup/zhencang/2024/12')
   const s = station()
   for (const ms of [-1, 0, NaN, Infinity, Number.MAX_SAFE_INTEGER]) assert.throws(() => backupFolder(ms))
   for (const n of ['../photo/a.jpg', 'a\\b.jpg', '.hidden.png', 'x\r\npart.mp4', 'root.exe', 'x.jpg\0.jpg']) {
@@ -81,6 +81,40 @@ test('personal Photos only, capture month in local time and no untrusted path in
   assert.equal(result.verified, true)
   assert.equal(result.skipped, false)
   assert.deepEqual(s.files.get(result.remote), sample)
+})
+
+test('preflight finds old unindexed conflicts without writes or a second metadata request', async () => {
+  const old = '/home/Photos/MobileBackup/帧藏/2025/01'
+  const conflict = old + '/test_' + sha(sample).slice(0,24) + '.jpg'
+  const s = station()
+  s.files.set(conflict,sample)
+  const file = {station:s, name:'test.jpg', size:sample.length, digest:sha(sample)}
+  assert.deepEqual(await previousOriginals([file],when),[conflict])
+  assert.equal(s.lookups.filter(q=>q.method==='getinfo').length,1)
+  s.files.set(folder+'/test.jpg',sample)
+  assert.deepEqual(await previousOriginals([file],when),[folder+'/test.jpg'])
+  assert.deepEqual(s.writes,[])
+})
+
+test('preflight checks both halves of an old live photo and never combines directories', async () => {
+  const old = '/home/Photos/MobileBackup/帧藏/2025/01'
+  const s = station(), clip = station(other,s.files)
+  const files = [
+    {station:s,name:'live.jpg',size:sample.length,digest:sha(sample)},
+    {station:clip,name:'live.mp4',size:other.length,digest:sha(other)}
+  ]
+  const stem = '/live_' + sha(sample).slice(0,12) + sha(other).slice(0,12)
+  const cover = old + stem + '.jpg', movie = old + stem + '.mp4'
+  s.files.set(cover,sample)
+  s.files.set(folder + stem + '.mp4',other)
+  assert.deepEqual(await previousOriginals(files,when),[])
+  s.files.set(movie,sample)
+  assert.deepEqual(await previousOriginals(files,when),[])
+  s.files.set(movie,other)
+  s.lookups.length = clip.lookups.length = 0
+  assert.deepEqual(await previousOriginals(files,when),[cover,movie])
+  assert.equal([...s.lookups,...clip.lookups].filter(q=>q.method==='getinfo').length,1)
+  assert.deepEqual([...s.writes,...clip.writes],[])
 })
 
 test('a free original name never hides an existing conflict copy, with one metadata call', async () => {

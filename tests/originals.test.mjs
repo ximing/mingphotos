@@ -39,6 +39,7 @@ test('reject changed or missing non-overwriting personal upload parameters', () 
     ["overwrite: 'false'", "overwrite: 'true'"], ["overwrite: 'false'", 'overwrite: flag'],
     ["overwrite: 'false',", ''], ["create_parents: 'true'", "create_parents: 'false'"],
     ["method: 'upload'", "method: 'get'"], ['path: folder', 'path: remote'],
+    ['/home/Photos/MobileBackup/zhencang', '/home/Photos/MobileBackup/帧藏'],
     ['/home/Photos/MobileBackup', '/photo'], ['station.send(fields', 'station.send({ ...fields, overwrite: "true" }'],
     ['mtime: String(takenMs)', 'mtime: String(Date.now())'],
     ['const reply = await station.send', "fields.path = '/photo'; const reply = await station.send"]
@@ -84,7 +85,7 @@ test('reject gallery writes, deletion, media URI mutations and extra permissions
 
 const hash = (bytes, algorithm = 'sha256') => createHash(algorithm).update(bytes).digest('hex')
 const when = new Date(2026, 10, 19, 12).getTime()
-const folder = '/home/Photos/MobileBackup/帧藏/2026/11'
+const folder = '/home/Photos/MobileBackup/zhencang/2026/11'
 
 // 100 names, 10 distinct byte sequences per name, all of equal length.
 // The station has no overwrite path and keeps its copy separate from the input.

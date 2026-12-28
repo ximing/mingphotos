@@ -36,10 +36,14 @@ struct Card {
           postCardAction(this, {action: 'router', abilityName: 'EntryAbility', params: {pick: pick}})
         })
       if (this.canSkip === 'yes') {
+        // The transparent outer area remains tappable without covering more of the photo.
         Row() {
-          Image($r('app.media.ic_reload')).width(18).height(18)
-        }.backgroundColor($r('app.color.photo_button')).borderRadius(20).width(36).height(36).justifyContent(FlexAlign.Center)
-          .margin({top: 9, right: 9}).accessibilityText('换一张')
+          Row() {
+            Image($r('app.media.ic_reload')).width(13).height(13)
+          }.width(22).height(22).borderRadius(11).justifyContent(FlexAlign.Center)
+            .backgroundColor($r('app.color.photo_button'))
+        }.width(44).height(44).justifyContent(FlexAlign.Center)
+          .accessibilityText('换一张')
           .onClick(() => {
             postCardAction(this, {action: 'message', params: {action: 'next', current: pick}})
           })

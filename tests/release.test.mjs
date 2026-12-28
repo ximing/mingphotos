@@ -46,7 +46,7 @@ const refs=sample.map(({id,filename,time})=>({
   key:'k'+id,uri:'file://media/Photo/'+id,name:filename,stamp:time,
   isMoving:false,video:filename.endsWith('.MP4'),size:10000+id
 }))
-const root='/home/Photos/MobileBackup/帧藏/2026/05/'
+const root='/home/Photos/MobileBackup/zhencang/2026/05/'
 function fixture(selected=refs.slice(0,3)){
   const h={selected,calls:[],remote:new Set(),cfg:new BackupConfig(),fail:'',writable:true}
   h.cfg.owner='a'

@@ -66,9 +66,9 @@ export function verifiedRow(value: BackupRow): BackupRow | undefined {
   const row = safeBatch([value])[0]
   if (!row || pending(row) || row.status === 'missing' || row.targets.length !== (row.moving ? 2 : 1)) return undefined
   for (const target of row.targets) {
-    // An old receipt has no checksum and is valid only in the original export tree.
+    // Older receipts may lack a checksum. Trust only a complete path in a known export tree.
     if ((!row.checksum || !row.verifiedAt) &&
-      !/^\/home\/Photos\/MobileBackup\/帧藏\/\d{4}\/(0[1-9]|1[0-2])\/[^/\\\x00-\x1f]+$/.test(target)) return undefined
+      !/^\/home\/Photos\/MobileBackup\/(?:zhencang|帧藏)\/\d{4}\/(0[1-9]|1[0-2])\/[^/\\\x00-\x1f]+$/.test(target)) return undefined
   }
   if (row.moving && row.targets[0].slice(0, row.targets[0].lastIndexOf('/')) !==
     row.targets[1].slice(0, row.targets[1].lastIndexOf('/'))) return undefined

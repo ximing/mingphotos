@@ -508,6 +508,15 @@ test('published registrations recover after reinstall. Only automatic cards perm
   assert.equal(new Picks(form.context.filesDir).store.owner,owner)
 })
 
+test('cards and the visible story keep eight-second autoplay and an accessible next-photo action',()=>{
+  for(const page of ['widget/pages/Card','views/Desk']){
+    const ui=fs.readFileSync(new URL('../entry/src/main/ets/'+page+'.ets',import.meta.url),'utf8')
+    assert.match(ui,/\.interval\(8000\)/)
+    assert.match(ui,/\.accessibilityText\('换一张/)
+    assert.doesNotMatch(ui,/\bText\('换一张'\)/)
+  }
+})
+
 test('the one visible story opens and selects the current image, independent of the manual grid',async()=>{
   const desk=fs.readFileSync(new URL('../entry/src/main/ets/views/Desk.ets',import.meta.url),'utf8')
   assert.doesNotMatch(desk,/今日推荐|历史上的今天|ToggleType|openFormManager/)

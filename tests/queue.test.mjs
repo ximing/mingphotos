@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { BackupQueue, BackupConfig, forOwner } from '../entry/src/main/ets/core/Queue.ts'
+import { BackupQueue, BackupConfig, forOwner, verifiedRow } from '../entry/src/main/ets/core/Queue.ts'
 import { sampleFrames } from '../entry/src/main/ets/core/Library.ts'
 import { yearsAgo, inside, dateQuery, browse, sizeLabel, navigationSize, hingeFor } from '../entry/src/main/ets/core/Discovery.ts'
 const item = (i=1, extra={})=>({uri:'picker://private/'+i,key:String(i),name:i+'.jpg',stamp:2,added:200-i,video:false,isMoving:false,...extra})
@@ -298,9 +298,26 @@ test('layout responds to narrow outer screen, tablet, split screen and actual ho
  assert.equal(hingeFor(360,700,0,800,830,22).top,0)
 })
 
-test('after a process restart an incomplete album resumes without re-exporting verified assets',async()=>{
+test('receipts without a checksum accept only the old and current export trees and never split a live pair',()=>{
+ const photo={key:'old',name:'x.jpg',moving:false,bytes:12,status:'saved'}
+ const base='/home/Photos/MobileBackup/'
+ const old=base+'帧藏/2026/01/', next=base+'zhencang/2026/01/'
+ for(const folder of [old,next]){
+   const targets=[folder+'x.jpg']
+   assert.deepEqual(verifiedRow({...photo,targets})?.targets,targets)
+   targets.push(folder+'x.mp4')
+   assert.deepEqual(verifiedRow({...photo,moving:true,targets})?.targets,targets)
+ }
+ for(const bad of [base+'映日/2026/01/',base+'zhencang/2026/13/',next+'../',next+'sub/',base+'zhencang2/2026/01/']){
+   assert.equal(verifiedRow({...photo,targets:[bad+'x.jpg']}),undefined)
+ }
+ assert.equal(verifiedRow({...photo,moving:true,targets:[old+'x.jpg',next+'x.mp4']}),undefined)
+})
+
+test('a restart across the folder rename keeps verified receipts and resumes under the English path',async()=>{
  const rows=[]
- const root='/home/Photos/MobileBackup/帧藏/2026/12/'
+ const oldRoot='/home/Photos/MobileBackup/帧藏/2026/12/'
+ const root='/home/Photos/MobileBackup/zhencang/2026/12/'
  const cfg=new BackupConfig()
  cfg.owner='a'
  const h=fake(group(4),cfg)
@@ -308,7 +325,7 @@ test('after a process restart an incomplete album resumes without re-exporting v
  const send=h.port.send
  h.port.send=async (file,stamp,pair,progress,verified)=>{
    if(file.name==='2.jpg')throw new Error('interrupted')
-   verified(root+file.name)
+   verified(oldRoot+file.name)
    return send(file,stamp,pair,progress)
  }
  await h.auto()
@@ -328,6 +345,7 @@ test('after a process restart an incomplete album resumes without re-exporting v
  await tick()
  assert.equal(again.state.phase,'done')
  assert.deepEqual(again.calls.map(f=>f.name),['2.jpg','3.jpg'])
+ assert.deepEqual(rows.map(row=>row.targets[0]),[oldRoot+'0.jpg',oldRoot+'1.jpg',root+'2.jpg',root+'3.jpg'])
  assert.equal(again.state.historyCount,4)
  again.queue.startAlbum(true)
  await tick()

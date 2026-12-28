@@ -1,3 +1,4 @@
+import { BACKUP_ROOT } from '../core/Upload'
 import { sizeLabel } from '../core/Discovery'
 import { BackupQueue, BackupRow, TransferView } from '../core/Queue'
 import type { SavedDevice } from '../core/Recovery'
@@ -375,7 +376,7 @@ export struct BackupPane {
             .fontColor($r('app.color.text_primary')).width('100%')
           this.hint(() => this.targetHost)
           this.hint('查重范围    个人空间')
-          this.hint('新增位置    MobileBackup/帧藏/年/月')
+          this.hint('新增位置    ' + BACKUP_ROOT.slice('/home/Photos/'.length) + '/年/月')
         }.width('100%').padding(12).borderRadius(14).backgroundColor($r('app.color.bg_surface_soft'))
       }
       if (this.state.phase === 'albums') {

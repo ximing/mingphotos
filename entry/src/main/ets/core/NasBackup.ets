@@ -4,10 +4,10 @@ import { rcp } from '@kit.RemoteCommunicationKit'
 import { Photos, form } from './Library'
 import { Library } from './Media'
 import { Wire } from './Wire'
-import { storeOriginal, existingCopy, previousOriginal } from './Upload'
+import { storeOriginal, existingCopy, previousOriginals } from './Upload'
 import type { VerifiedCopy } from './Sync'
 import type { AssetFile } from './Asset'
-import type { Station, StationReply, UploadResult } from './Upload'
+import type { BackupCandidate, Station, StationReply, UploadResult } from './Upload'
 
 async function fileDigest(path: string, algorithm: string): Promise<string> {
   try { return (await hash.hash(path, algorithm)).toLowerCase() }
@@ -135,16 +135,14 @@ export async function compareExport(library: Library, file: AssetFile, remote: s
 
 export async function previousBackup(library: Library, stamp: number, files: AssetFile[]): Promise<VerifiedCopy | undefined> {
   if (!library.api || !library.wire) throw new Error('请先连接群晖')
-  const pair = files.length === 2 ? files[0].hash + files[1].hash : ''
-  const result: VerifiedCopy = {targets: [], version: '', checksum: ''}
+  const candidates: BackupCandidate[] = []
   for (const file of files) {
     const station = new PersonalStation(library.api, library.wire, file.path, file.size, undefined, file.checksum)
-    const path = await previousOriginal(station, file.name, file.size, stamp * 1000, file.hash, pair)
-    if (!path) return undefined
-    if (!result.targets.length) result.checksum = await station.checksum()
-    result.targets.push(path)
+    candidates.push({ station: station, name: file.name, size: file.size, digest: file.hash })
   }
-  return result
+  const targets = await previousOriginals(candidates, stamp * 1000)
+  if (!targets.length) return undefined
+  return { targets: targets, version: '', checksum: await candidates[0].station.checksum() }
 }
 
 export async function compareReceipt(library: Library, path: string, size: number, sum: string): Promise<boolean> {

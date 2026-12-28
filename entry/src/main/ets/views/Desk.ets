@@ -228,12 +228,12 @@ export struct Desk {
           }.width('100%')
           Blank()
           if (this.photos.length > 1) {
-            Button({ type: ButtonType.Capsule }) {
-              Row({ space: 5 }) {
-                SymbolGlyph($r('sys.symbol.arrow_clockwise')).fontSize('15vp').fontColor([Color.White])
-                Text('换一张').fontSize(13).fontColor(Color.White)
-              }
-            }.height(38).padding({ left: 12, right: 12 }).backgroundColor($r('app.color.photo_button')).enabled(!this.paused)
+            Button({ type: ButtonType.Circle }) {
+              Row() {
+                Image($r('app.media.ic_reload')).width(13).height(13)
+              }.width(22).height(22).borderRadius(11).justifyContent(FlexAlign.Center)
+                .backgroundColor($r('app.color.photo_button'))
+            }.width(44).height(44).padding(0).backgroundColor(Color.Transparent).enabled(!this.paused)
               .accessibilityText('换一张精彩时刻')
               .onClick(() => this.swipe.showNext())
           }

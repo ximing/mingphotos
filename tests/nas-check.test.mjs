@@ -46,7 +46,7 @@ function fixture() {
     async upload(headers, fields, file) {
       assert.equal(headers.Cookie,'id=session-in-memory')
       assert.equal(fields.overwrite,'false')
-      assert.match(fields.path,/^\/home\/Photos\/MobileBackup\/帧藏\/\d{4}\/\d{2}$/)
+      assert.match(fields.path,/^\/home\/Photos\/MobileBackup\/zhencang\/\d{4}\/\d{2}$/)
       const path = fields.path+'/'+file.target
       assert(!stored.has(path))
       wire.writes.push(file.target)

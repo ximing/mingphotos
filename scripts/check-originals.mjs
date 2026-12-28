@@ -80,7 +80,7 @@ export function checkSource(file, text) {
     const args = form.exec(code)?.[1].replace(/'[^']*'|\s+/g, token => token.trim())
     const allowed = "api:'SYNO.FileStation.Upload',version:'2',method:'upload'," +
       "path:folder,create_parents:'true',overwrite:'false',mtime:String(takenMs),crtime:String(takenMs)"
-    if (args !== allowed || !/\bBACKUP_ROOT\s*=\s*'\/home\/Photos\/MobileBackup\/帧藏'(?!\s*\+)/.test(code)) {
+    if (args !== allowed || !/\bBACKUP_ROOT\s*=\s*'\/home\/Photos\/MobileBackup\/zhencang'(?!\s*\+)/.test(code)) {
       reject('原件上传目录或防覆盖参数已改变')
     }
     rest = code.replace(form, '')

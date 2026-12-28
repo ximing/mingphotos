@@ -1,6 +1,7 @@
 // The upload endpoint is the DSM File Station v2 API. Only a photo or movie
 // basename is supplied by the caller. Never accept a remote path or overwrite.
-export const BACKUP_ROOT = '/home/Photos/MobileBackup/帧藏'
+export const BACKUP_ROOT = '/home/Photos/MobileBackup/zhencang'
+const LEGACY_ROOT = '/home/Photos/MobileBackup/帧藏'
 
 export interface UploadResult {
   remote: string
@@ -172,19 +173,47 @@ export async function existingCopy(station: Station, remote: string, size: numbe
   return !!file && await matches(station, file, size)
 }
 
-// A preview must not call storeOriginal, even for a file that was present
-// a moment ago. Verify deterministic filenames without invoking send().
-export async function previousOriginal(station: Station, name: string, size: number, takenMs: number,
-  digest: string, pairKey: string): Promise<string> {
-  if (!Number.isSafeInteger(size) || size <= 0) throw new Error('原件为空或大小异常')
+export interface BackupCandidate {
+  station: Station
+  name: string
+  size: number
+  digest: string
+}
+
+// Read-only preflight, including uploads missing from the Photos index.
+// Query both trees together. A live photo must match in full in one folder.
+export async function previousOriginals(files: BackupCandidate[], takenMs: number): Promise<string[]> {
+  if (files.length !== 1 && files.length !== 2) throw new Error('未能核对原件，请重新选择')
   const folder = backupFolder(takenMs)
-  const paths = targetNames(name, digest, pairKey).map((target: string) => folder + '/' + target)
-  const candidates = await locations(station, paths)
-  for (const path of paths) {
-    const file = candidates.get(path)
-    if (file && await matches(station, file, size)) return path
+  const folders = [folder, LEGACY_ROOT + folder.slice(BACKUP_ROOT.length)]
+  const pair = files.length === 2 ? files[0].digest + files[1].digest : ''
+  const names = files.map((file: BackupCandidate) => {
+    if (!Number.isSafeInteger(file.size) || file.size <= 0) throw new Error('原件为空或大小异常')
+    return targetNames(file.name, file.digest, pair)
+  })
+  const paths: string[] = []
+  for (const dir of folders) {
+    for (const options of names) {
+      for (const name of options) paths.push(dir + '/' + name)
+    }
   }
-  return ''
+  const candidates = await locations(files[0].station, paths)
+  for (const dir of folders) {
+    const targets: string[] = []
+    for (let i = 0; i < files.length; i++) {
+      for (const name of names[i]) {
+        const path = dir + '/' + name
+        const candidate = candidates.get(path)
+        if (candidate && await matches(files[i].station, candidate, files[i].size)) {
+          targets.push(path)
+          break
+        }
+      }
+      if (targets.length !== i + 1) break
+    }
+    if (targets.length === files.length) return targets
+  }
+  return []
 }
 
 export async function storeOriginal(station: Station, name: string, size: number, takenMs: number,

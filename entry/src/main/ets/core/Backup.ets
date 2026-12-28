@@ -12,6 +12,7 @@ import type { AssetAlbum, AssetFile, AssetRef } from './Asset'
 import { PersonalPhotos } from './Personal'
 import { SpaceIndex } from './Sync'
 import type { VerifiedCopy } from './Sync'
+import { BACKUP_ROOT } from './Upload'
 import { compareExport, compareReceipt, previousBackup, uploadOriginal } from './NasBackup'
 import type { BackupPort, Reconciler } from './Queue'
 import { BackupConfig, BackupQueue, TransferView } from './Queue'
@@ -176,7 +177,7 @@ class Practice implements BackupPort {
       await new Promise<void>((resolve: () => void) => { setTimeout(resolve, 260) })
       progress(i)
     }
-    if (verified) verified('/home/Photos/MobileBackup/帧藏/2026/01/' + f.name)
+    if (verified) verified(BACKUP_ROOT + '/2026/01/' + f.name)
     return f.hash === 'three'
   }
 }
