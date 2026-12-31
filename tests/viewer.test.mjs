@@ -93,6 +93,20 @@ test('photo actions retain preview, details, motion, paging and a separate delet
   assert.ok(!titles(v).includes('删除群晖原片'))
 })
 
+test('photo actions include Moment publish only when enabled for real NAS items', async () => {
+  const v = await menu(photo(1))
+  v.allowMoment = true
+  let published
+  v.onPublishMoment = (item) => { published = item }
+  assert.deepEqual(titles(v), ['查看详情', '查看原图', '查找内嵌动态', '发布到 Moment', '删除群晖原片'])
+  assert.ok(v.menuItems.at(-1).destructive)
+  tap(v, '发布到 Moment')
+  assert.equal(published, v.current())
+  const demo = await menu(sampleFrames(new Date())[1])
+  demo.allowMoment = true
+  assert.ok(!titles(demo).includes('发布到 Moment'))
+})
+
 test('received, demo, moving and paired photos retain the right actions', async () => {
   const received = Object.assign(photo(13), { sharedAlbum: 4 })
   assert.ok(!titles(await menu(received)).includes('删除群晖原片'))

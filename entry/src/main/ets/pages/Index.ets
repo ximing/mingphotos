@@ -30,6 +30,10 @@ import { SmartGroups } from '../views/SmartAlbums'
 import { SmartView, SmartGroup } from '../core/Smart'
 import { Timeline } from '../views/Feed'
 import { Viewer } from '../views/Viewer'
+import { MomentConfig, MOMENT_MAX_PHOTOS, toggleMomentSelection } from '../core/MomentModel'
+import { clearMomentConnection, readMomentConfig } from '../core/MomentStore'
+import { MomentConfigSheet } from '../views/MomentConfig'
+import { MomentComposeSheet } from '../views/MomentCompose'
 
 const ALBUMS = 4
 
@@ -114,6 +118,17 @@ struct Index {
   @State private recommendations: Selection[] = []
   @State private choosing: boolean = false
   @State private settings: boolean = false
+  @State private momentConfig?: MomentConfig = undefined
+  @State private momentConfigRev: number = 0
+  @State private momentConfigOpen: boolean = false
+  @State private momentConfigPrompt: string = ''
+  @State private momentPicking: boolean = false
+  @State private momentPicked: Frame[] = []
+  @State private momentPickedKeys: string[] = []
+  @State private momentComposeOpen: boolean = false
+  @State private momentComposeItems: Frame[] = []
+  @State private momentComposeBackSeq: number = 0
+  private momentPendingCompose: boolean = false
   @State private generation: number = 0
   @StorageLink('openPick') @Watch('incoming') private openPick: string = ''
   private library?: Library
@@ -161,6 +176,7 @@ struct Index {
   aboutToAppear(): void {
     try { if (display.isFoldable()) display.on('foldStatusChange', this.fold) } catch (_) {}
     this.book = new Picks(this.ctx.filesDir)
+    this.momentConfig = readMomentConfig(this.ctx)
     this.privacyReady = this.readPrivacy()
     if (this.privacyReady) this.startSession()
   }
@@ -281,7 +297,10 @@ struct Index {
     if (this.reauth) { this.closeReauth(); return true }
     if (this.policyMode) { this.policyMode = ''; return true }
     if (this.decision) { this.answer('cancel'); return true }
+    if (this.momentConfigOpen) { this.closeMomentConfig(); return true }
+    if (this.momentComposeOpen) { this.momentComposeBackSeq++; return true }
     if (this.active >= 0) { this.dismiss(); return true }
+    if (this.momentPicking) { this.stopMomentPicking(); return true }
     if (this.diagOpen) { this.diagOpen = false; return true }
     if (this.settings) { this.settings = false; return true }
     if (this.showHistory) { this.showHistory = false; return true }
@@ -577,6 +596,12 @@ struct Index {
     this.connected = false
     this.policyMode = ''
     this.settings = false
+    this.momentConfigOpen = false
+    this.momentConfigPrompt = ''
+    this.momentComposeOpen = false
+    this.momentComposeItems = []
+    this.momentPendingCompose = false
+    this.stopMomentPicking()
     this.reauth = false
     this.reauthBusy = false
     this.reauthError = ''
@@ -608,7 +633,77 @@ struct Index {
       discard(this.ctx.filesDir + '/address.json')
       discard(this.ctx.filesDir + '/address.json.tmp')
       if (prior) { forgetLogin(prior.host, prior.account).catch(() => {}) }
+      this.momentConfig = undefined
+      clearMomentConnection(this.ctx).catch(() => {})
     }
+  }
+
+  private canMomentPick(): boolean {
+    return this.connected && !this.library?.demo && this.showingItems() &&
+      !(this.tab === 0 && this.photoView.mode === 'month') && this.frames.length > 0
+  }
+
+  private syncMomentKeys(): void {
+    this.momentPickedKeys = this.momentPicked.map((f: Frame) => f.selectionKey())
+  }
+
+  private startMomentPicking(first?: Frame): void {
+    if (!this.connected || this.library?.demo) return
+    this.momentPicking = true
+    this.momentPicked = []
+    if (first) {
+      try {
+        this.momentPicked = toggleMomentSelection([], first)
+      } catch (e) {
+        this.toast((e as Error).message)
+      }
+    }
+    this.syncMomentKeys()
+  }
+
+  private stopMomentPicking(): void {
+    this.momentPicking = false
+    this.momentPicked = []
+    this.momentPickedKeys = []
+  }
+
+  private toggleMomentPick(frame: Frame): void {
+    if (!this.momentPicking) return
+    try {
+      this.momentPicked = toggleMomentSelection(this.momentPicked, frame)
+      this.syncMomentKeys()
+    } catch (e) {
+      this.toast((e as Error).message)
+    }
+  }
+
+  private openMomentCompose(items: Frame[]): void {
+    if (!items.length || this.library?.demo) return
+    this.momentComposeItems = items.slice()
+    if (!this.momentConfig) {
+      this.momentPendingCompose = true
+      this.momentConfigPrompt = '请先配置 Moment 地址和 AppKey，保存后将直接进入发布页。'
+      this.momentConfigOpen = true
+      return
+    }
+    this.momentComposeOpen = true
+  }
+
+  private openMomentConfig(reason: string = ''): void {
+    this.momentConfigPrompt = reason
+    this.momentConfigOpen = true
+  }
+
+  private closeMomentConfig(): void {
+    this.momentConfigOpen = false
+    this.momentConfigPrompt = ''
+    this.momentPendingCompose = false
+  }
+
+  private momentSelectionSummary(): string {
+    if (this.momentPicked.length === 0) return '点选最多 ' + MOMENT_MAX_PHOTOS + ' 张照片，或 1 个视频'
+    if (this.momentPicked.length === 1 && this.momentPicked[0].video()) return '已选 1 个视频'
+    return '已选 ' + this.momentPicked.length + ' / ' + MOMENT_MAX_PHOTOS + ' 张照片'
   }
 
   private showingItems(): boolean {
@@ -703,6 +798,7 @@ struct Index {
   }
 
   private reset(): void {
+    this.stopMomentPicking()
     this.search = false
     this.removedResult = new Frame()
     this.galleryTarget = ''
@@ -1090,35 +1186,71 @@ struct Index {
   @Builder
   topArea() {
     Row({ space: this.headerWidth() < 360 ? 3 : 7 }) {
-      if (this.tab === 0 && this.photoView.parent) {
-        this.action($r('sys.symbol.arrow_left'), this.folderMode() ? '返回上级文件夹' : '返回上一级时间视图',
-          () => this.backPhotos())
-      } else if (this.tab === 3 && this.showHistory) {
-        this.action($r('sys.symbol.arrow_left'), '返回手机备份', () => { this.showHistory = false })
-      } else if (this.tab === ALBUMS && (this.album.id || this.smart.kind)) {
-        this.action($r('sys.symbol.arrow_left'), this.smart.group ? '返回分组列表' : '返回相册列表', () => this.backAlbum())
+      if (this.momentPicking) {
+        Button('取消').height(38).fontSize(14).padding({ left: 12, right: 12 })
+          .backgroundColor($r('app.color.bg_chip')).fontColor($r('app.color.brand_text'))
+          .onClick(() => this.stopMomentPicking())
+        Text(this.momentSelectionSummary()).fontSize(15).fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.text_primary')).maxLines(1)
+          .textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+        if (this.momentPicked.length > 0) {
+          Button('清空').height(38).fontSize(14).padding({ left: 12, right: 12 })
+            .backgroundColor($r('app.color.bg_surface')).fontColor($r('app.color.text_secondary'))
+            .onClick(() => { this.momentPicked = []; this.syncMomentKeys() })
+        }
+      } else {
+        if (this.tab === 0 && this.photoView.parent) {
+          this.action($r('sys.symbol.arrow_left'), this.folderMode() ? '返回上级文件夹' : '返回上一级时间视图',
+            () => this.backPhotos())
+        } else if (this.tab === 3 && this.showHistory) {
+          this.action($r('sys.symbol.arrow_left'), '返回手机备份', () => { this.showHistory = false })
+        } else if (this.tab === ALBUMS && (this.album.id || this.smart.kind)) {
+          this.action($r('sys.symbol.arrow_left'), this.smart.group ? '返回分组列表' : '返回相册列表', () => this.backAlbum())
+        }
+        this.headerContent()
+        if (this.tab !== 3 && this.headerWidth() >= 480 &&
+          (this.transfer.phase === 'running' || this.transfer.phase === 'failed' || this.transfer.phase === 'paused')) {
+          Button(this.transfer.phase === 'running' ? '备份中' : this.transfer.phase === 'paused' ? '已暂停' : '备份需重试')
+            .backgroundColor($r('app.color.warn_bg')).fontColor($r('app.color.warn_text')).fontSize(13)
+            .onClick(() => this.changeTab(3))
+        }
+        if (this.canMomentPick()) {
+          this.action($r('sys.symbol.checkmark_circle'), '选择并发布到 Moment', () => this.startMomentPicking())
+        }
+        if (this.tab < 2 || this.tab === ALBUMS) {
+          this.action($r('sys.symbol.magnifyingglass'), '搜索', () => { this.search = true })
+        }
+        if ((this.tab < 2 || this.tab === ALBUMS) && !this.library?.demo) {
+          this.action($r('sys.symbol.arrow_clockwise'), '刷新', () => {
+            this.library?.invalidatePages()
+            if (this.tab === ALBUMS && this.smart.kind && !this.smart.items()) this.smartRevision++
+            else if (this.tab === ALBUMS && !this.showingItems()) this.albumRevision++
+            else this.reset()
+          })
+        }
+        this.action($r('sys.symbol.gearshape'), '连接设置', () => { this.settings = true })
       }
-      this.headerContent()
-      if (this.tab !== 3 && this.headerWidth() >= 480 &&
-        (this.transfer.phase === 'running' || this.transfer.phase === 'failed' || this.transfer.phase === 'paused')) {
-        Button(this.transfer.phase === 'running' ? '备份中' : this.transfer.phase === 'paused' ? '已暂停' : '备份需重试')
-          .backgroundColor($r('app.color.warn_bg')).fontColor($r('app.color.warn_text')).fontSize(13)
-          .onClick(() => this.changeTab(3))
-      }
-      if (this.tab < 2 || this.tab === ALBUMS) {
-        this.action($r('sys.symbol.magnifyingglass'), '搜索', () => { this.search = true })
-      }
-      if ((this.tab < 2 || this.tab === ALBUMS) && !this.library?.demo) {
-        this.action($r('sys.symbol.arrow_clockwise'), '刷新', () => {
-          this.library?.invalidatePages()
-          if (this.tab === ALBUMS && this.smart.kind && !this.smart.items()) this.smartRevision++
-          else if (this.tab === ALBUMS && !this.showingItems()) this.albumRevision++
-          else this.reset()
-        })
-      }
-      this.action($r('sys.symbol.gearshape'), '连接设置', () => { this.settings = true })
     }.width('100%').padding({ left: this.headerWidth() < 360 ? 12 : 16, right: this.headerWidth() < 360 ? 10 : 14,
       top: this.headerHeight() < 480 ? 3 : 8, bottom: 5 })
+  }
+
+  @Builder
+  momentPickBar() {
+    Row({ space: 10 }) {
+      Column({ space: 2 }) {
+        Text(this.momentSelectionSummary()).fontSize(14).fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+        Text(this.momentConfig ? '发布到 ' + this.momentConfig.nickname + ' 的 Moment' : '首次发布前需配置 Moment 地址和 AppKey')
+          .fontSize(12).fontColor($r('app.color.text_muted')).maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis })
+      }.layoutWeight(1).alignItems(HorizontalAlign.Start)
+      Button('发布到 Moment').height(42).fontSize(14).fontWeight(FontWeight.Medium).padding({ left: 16, right: 16 })
+        .backgroundColor($r('app.color.brand_accent')).fontColor($r('app.color.brand_on_accent'))
+        .enabled(this.momentPicked.length > 0)
+        .onClick(() => this.openMomentCompose(this.momentPicked))
+    }
+    .width('100%').padding({ left: 16, right: 16, top: 10, bottom: 10 })
+    .backgroundColor($r('app.color.bg_surface'))
+    .border({ width: { top: 1 }, color: $r('app.color.divider') })
   }
 
   @Builder
@@ -1220,6 +1352,11 @@ struct Index {
                 returnKey: this.galleryTarget,
                 monthly: this.tab === 0 && this.photoView.mode === 'month',
                 folders: this.folders,
+                picking: this.momentPicking,
+                pickedKeys: this.momentPickedKeys,
+                canPick: !this.library?.demo,
+                onTogglePick: (frame: Frame) => this.toggleMomentPick(frame),
+                onStartPick: (frame: Frame) => this.startMomentPicking(frame),
                 onFolder: (dir: PhotoFolder) => this.openPhotos(this.photoView.enter(dir)),
                 recent: this.smart.kind === 'recent', more: this.more, loading: this.loading,
                 error: this.error, empty:
@@ -1230,10 +1367,14 @@ struct Index {
             }, (n: number) => String(n))
           }
         }.layoutWeight(1).width('100%').justifyContent(this.connected ? FlexAlign.Start : FlexAlign.Center)
-        if (this.tab === 0) {
-          PhotoModes({ mode: this.photoView.mode, select: (mode: PhotoMode) => this.changeMode(mode) })
+        if (this.momentPicking) {
+          this.momentPickBar()
+        } else {
+          if (this.tab === 0) {
+            PhotoModes({ mode: this.photoView.mode, select: (mode: PhotoMode) => this.changeMode(mode) })
+          }
+          if (!this.folded() && !this.rail()) { this.bottomBar() }
         }
-        if (!this.folded() && !this.rail()) { this.bottomBar() }
       }.flexGrow(1).flexBasis(0).width(this.hinge.top ? '100%' : undefined)
         .height(this.hinge.top ? undefined : '100%')
     }.width('100%').height('100%').backgroundColor($r('app.color.bg_page')).enabled(this.connected)
@@ -1317,6 +1458,25 @@ struct Index {
   @Builder
   privacyPane() {
     Column({ space: 16 }) {
+      if (!this.library?.demo) {
+        Column({ space: 8 }) {
+          Row({ space: 8 }) {
+            SymbolGlyph($r('sys.symbol.paperplane')).fontSize('18vp').fontColor([$r('app.color.icon_accent')])
+            Text('连接 Moment').fontSize(16).fontWeight(FontWeight.Bold)
+              .fontColor($r('app.color.text_primary')).layoutWeight(1)
+            Text(this.momentConfig ? '已连接' : '未配置').fontSize(12)
+              .fontColor(this.momentConfig ? $r('app.color.brand_text') : $r('app.color.text_muted'))
+          }.width('100%')
+          Text(this.momentConfig ?
+            this.momentConfig.nickname + ' · ' + this.momentConfig.origin :
+            '配置你自己的 Moment HTTPS 地址和 AppKey，即可多选照片或视频直接发布到时光链。')
+            .fontSize(13).lineHeight(20).fontColor($r('app.color.text_secondary')).width('100%')
+          Button(this.momentConfig ? '管理 Moment 配置' : '配置 Moment')
+            .fontSize(14).height(42).width('100%')
+            .backgroundColor($r('app.color.bg_chip')).fontColor($r('app.color.brand_text'))
+            .onClick(() => this.openMomentConfig())
+        }.width('100%').padding(14).borderRadius(16).backgroundColor($r('app.color.bg_surface'))
+      }
       Button('查看隐私政策').fontSize(16).height(48).width('100%')
         .backgroundColor($r('app.color.bg_chip')).fontColor($r('app.color.brand_text'))
         .onClick(() => { this.policyMode = 'view' })
@@ -1338,6 +1498,9 @@ struct Index {
           })
       }
       this.note('浏览与备份', '备份只写入个人空间。你在大图页确认删除时会删除群晖原片，手机原件保留。浏览缓存最多 120 MiB，同一账号可复用缩略图，退出登录时清除。登录凭据保存在本机系统凭据库。下次打开优先复用会话，退出登录后清除。')
+      if (!this.library?.demo) {
+        this.note('Moment 发布', '连接 Moment 为可选功能，仅在配置了你的 Moment HTTPS 地址和 AppKey 后直连该服务器。AppKey 保存在本机系统安全凭据库，不跨设备同步；可在此独立清除，退出登录时也会一并清除。')
+      }
       if (!this.library?.demo) {
         this.note('本机备份记录', '按当前连接保留已校验的文件版本、名称、大小、动态状态、时间和目标路径，另存最近一批手选清单供重试。不会保存图库临时授权。')
       }
@@ -1417,39 +1580,49 @@ struct Index {
         if (this.connected && this.search) {
           Stack({ alignContent: Alignment.TopStart }) {
             Column() {
-              PhotoSearch({ library: this.library, team: this.selectedTeam(),
-                album: this.album, smart: this.smart, folder: this.folderMode() ? this.folderId : -1,
-                albums: this.tab === ALBUMS, received: this.received, videos: this.tab === 1,
-                revision: this.searchRevision, expired: () => this.promptReauth('search'),
-                back: () => { this.search = false },
-                returnKey: this.searchTarget, removed: this.removedResult,
-                open: (frames: Frame[], index: number, more: boolean, next: () => void) => {
-                  this.searchTarget = ''
-                  this.single = frames
-                  this.resultMore = more
-                  this.resultLoading = false
-                  this.nextResults = next
-                  this.active = index
-                },
-                results: (frames: Frame[], more: boolean) => {
-                  if (this.nextResults) {
+              Column() {
+                PhotoSearch({ library: this.library, team: this.selectedTeam(),
+                  album: this.album, smart: this.smart, folder: this.folderMode() ? this.folderId : -1,
+                  albums: this.tab === ALBUMS, received: this.received, videos: this.tab === 1,
+                  revision: this.searchRevision, expired: () => this.promptReauth('search'),
+                  back: () => { this.stopMomentPicking(); this.search = false },
+                  returnKey: this.searchTarget, removed: this.removedResult,
+                  picking: this.momentPicking, pickedKeys: this.momentPickedKeys,
+                  onTogglePick: (frame: Frame) => this.toggleMomentPick(frame),
+                  onStartPick: (frame?: Frame) => this.startMomentPicking(frame),
+                  onCancelPick: () => this.stopMomentPicking(),
+                  open: (frames: Frame[], index: number, more: boolean, next: () => void) => {
+                    this.searchTarget = ''
                     this.single = frames
                     this.resultMore = more
                     this.resultLoading = false
-                  }
-                },
-                select: (hit: NameHit) => {
-                  if (this.tab !== ALBUMS) this.albumTeam = this.team
-                  this.tab = ALBUMS
-                  if (hit.album) {
-                    this.received = hit.album.received
-                    this.album = hit.album
-                    this.smart = new SmartView()
-                    this.reset()
-                  } else if (hit.view) {
-                    this.openSmart(hit.view)
-                  }
-                } })
+                    this.nextResults = next
+                    this.active = index
+                  },
+                  results: (frames: Frame[], more: boolean) => {
+                    if (this.nextResults) {
+                      this.single = frames
+                      this.resultMore = more
+                      this.resultLoading = false
+                    }
+                  },
+                  select: (hit: NameHit) => {
+                    this.stopMomentPicking()
+                    if (this.tab !== ALBUMS) this.albumTeam = this.team
+                    this.tab = ALBUMS
+                    if (hit.album) {
+                      this.received = hit.album.received
+                      this.album = hit.album
+                      this.smart = new SmartView()
+                      this.reset()
+                    } else if (hit.view) {
+                      this.openSmart(hit.view)
+                    }
+                  } })
+              }.layoutWeight(1).width('100%')
+              if (this.momentPicking) {
+                this.momentPickBar()
+              }
             }.width(this.hinge.left || '100%').height(this.hinge.top || '100%')
           }.width('100%').height('100%').backgroundColor($r('app.color.bg_page')).onClick(() => {})
         }
@@ -1461,7 +1634,9 @@ struct Index {
           ForEach([this.viewerRevision], (revision: number) => {
             Viewer({ library: this.library!, frames: this.single.length ? this.single : this.frames,
               initial: this.active, picks: this.selected, deleting: this.deleting,
+              allowMoment: !this.library?.demo,
               onDelete: (item: Frame) => this.confirmDelete(item),
+              onPublishMoment: (item: Frame) => this.openMomentCompose([item]),
               canLoad: this.search ? this.resultMore : !this.single.length && this.showingItems() && this.more,
               loading: this.search ? this.resultLoading : this.loading,
               onViewed: (key: string) => { this.viewedKey = key },
@@ -1475,6 +1650,57 @@ struct Index {
               },
               onToggle: (f: Frame) => this.toggle(f) })
           }, (revision: number) => String(revision))
+        }
+        if (this.momentComposeOpen && this.library) {
+          MomentComposeSheet({
+            library: this.library,
+            config: this.momentConfig,
+            configRevision: this.momentConfigRev,
+            backSeq: this.momentComposeBackSeq,
+            initialFrames: this.momentComposeItems,
+            contextFrames: this.single.length ? this.single : this.frames,
+            hinge: this.hinge,
+            screenWidth: this.widthVp,
+            onClose: () => {
+              this.momentComposeOpen = false
+              this.momentComposeItems = []
+            },
+            onPublished: (chainName: string) => {
+              this.momentComposeOpen = false
+              this.momentComposeItems = []
+              this.stopMomentPicking()
+              this.momentConfig = readMomentConfig(this.ctx)
+              this.toast('已发布到「' + chainName + '」')
+            },
+            onNeedConfig: (reason: string) => this.openMomentConfig(reason),
+            onSessionExpired: () => this.promptReauth('')
+          })
+        }
+        if (this.momentConfigOpen) {
+          MomentConfigSheet({
+            config: this.momentConfig,
+            hinge: this.hinge,
+            promptReason: this.momentConfigPrompt,
+            onClose: () => this.closeMomentConfig(),
+            onSaved: (saved: MomentConfig) => {
+              this.momentConfig = saved
+              this.momentConfigRev++
+              const proceed = this.momentPendingCompose && this.momentComposeItems.length > 0
+              this.momentConfigOpen = false
+              this.momentConfigPrompt = ''
+              this.momentPendingCompose = false
+              if (proceed) this.momentComposeOpen = true
+            },
+            onCleared: () => {
+              this.momentConfig = undefined
+              this.momentConfigRev++
+              this.momentConfigOpen = false
+              this.momentConfigPrompt = ''
+              this.momentPendingCompose = false
+              this.momentComposeOpen = false
+              this.momentComposeItems = []
+            }
+          })
         }
         if (this.reauth) {
           ReauthSheet({

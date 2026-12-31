@@ -363,7 +363,9 @@ export struct Viewer {
   onClose: () => void = () => {}
   onViewed: (key: string) => void = () => {}
   @Prop deleting: boolean = false
+  @Prop allowMoment: boolean = false
   onDelete: (item: Frame) => void = () => {}
+  onPublishMoment: (item: Frame) => void = () => {}
   onToggle: (item: Frame) => void = () => {}
   onNextPage: () => void = () => {}
   @State private details: boolean = false
@@ -515,6 +517,12 @@ export struct Viewer {
     // A sparse search can scan a page without adding another match.
     if (this.canLoad && !this.loading && this.at + 1 === this.frames.length) {
       items.push({ title: '加载下一页', icon: $r('sys.symbol.chevron_right'), run: () => this.onNextPage() })
+    }
+    if (!this.library?.demo && this.allowMoment && item.id > 0) {
+      items.push({
+        title: '发布到 Moment', icon: $r('sys.symbol.paperplane'),
+        run: () => this.onPublishMoment(item)
+      })
     }
     if (!this.library?.demo && !this.playing && canDeletePhoto(item)) {
       items.push({

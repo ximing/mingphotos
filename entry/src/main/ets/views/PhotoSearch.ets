@@ -22,6 +22,11 @@ export struct PhotoSearch {
   expired: () => void = () => {}
   @Prop returnKey: string = ''
   @Prop @Watch('forgetResult') removed: Frame = new Frame()
+  @Prop picking: boolean = false
+  @Prop pickedKeys: string[] = []
+  onTogglePick: (frame: Frame) => void = () => {}
+  onStartPick: (frame?: Frame) => void = () => {}
+  onCancelPick: () => void = () => {}
   open: (frames: Frame[], index: number, more: boolean, next: () => void) => void = () => {}
   results: (frames: Frame[], more: boolean) => void = () => {}
   select: (hit: NameHit) => void = () => {}
@@ -338,13 +343,26 @@ export struct PhotoSearch {
       if (!this.started) {
         this.suggestions()
       } else {
-        Text(this.contextLabel() + '  ·  ' + (this.loading ? '正在搜索' : this.error ? '搜索未完成' :
-          (this.more ? '已找到 ' : '共 ') + (this.scope === 'media' ? this.frames.length : this.hits.length) + ' 项'))
-          .fontSize(13).fontColor($r('app.color.text_muted')).width('100%').padding({ left: 20, top: 8, bottom: 10 })
+        Row() {
+          Text(this.contextLabel() + '  ·  ' + (this.loading ? '正在搜索' : this.error ? '搜索未完成' :
+            (this.more ? '已找到 ' : '共 ') + (this.scope === 'media' ? this.frames.length : this.hits.length) + ' 项'))
+            .fontSize(13).fontColor($r('app.color.text_muted')).layoutWeight(1)
+          if (this.scope === 'media' && !this.library?.demo && this.frames.length > 0) {
+            Text(this.picking ? '取消选择' : '选择').fontSize(13).fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.brand_text')).padding({ left: 10, right: 4, top: 4, bottom: 4 })
+              .onClick(() => {
+                if (this.picking) this.onCancelPick()
+                else this.onStartPick()
+              })
+          }
+        }.width('100%').padding({ left: 20, right: 16, top: 8, bottom: 10 })
         if (this.scope === 'media') {
           Column() {
             Timeline({ library: this.library, frames: this.frames, returnKey: this.returnKey, search: true, more: this.more,
               loading: this.loading, error: this.error, empty: '没有匹配项，试试其他关键词或日期',
+              picking: this.picking, pickedKeys: this.pickedKeys, canPick: !this.library?.demo,
+              onTogglePick: (frame: Frame) => this.onTogglePick(frame),
+              onStartPick: (frame: Frame) => this.onStartPick(frame),
               onMore: () => this.load(),
               onOpen: (index: number) => this.open(this.frames, index, this.more, () => this.load()) })
           }.width('100%').layoutWeight(1)

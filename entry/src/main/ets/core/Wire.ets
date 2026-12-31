@@ -1,4 +1,5 @@
 import { rcp } from '@kit.RemoteCommunicationKit'
+import { fileIo as fs } from '@kit.CoreFileKit'
 import { BusinessError } from '@kit.BasicServicesKit'
 import { endpoint, localIp, checkedRange } from './Library'
 import type { Reply, Transport } from './Library'
@@ -282,6 +283,116 @@ export class Wire implements Transport {
 
   async bytes(url: string, h: Record<string, string>): Promise<ArrayBuffer> {
     return this.bytesWithCancel(url, h).promise
+  }
+
+  downloadToFile(
+    url: string,
+    h: Record<string, string>,
+    destPath: string,
+    maxBytes: number,
+    formBody: string = '',
+    onProgress?: (loaded: number) => void
+  ): Cancelable<number> {
+    const call = new ActiveCall((): boolean => this.closed)
+    const promise = this.runDownloadToFile(url, h, destPath, maxBytes, formBody, call, onProgress)
+    return {
+      promise: promise,
+      cancel: (): void => { call.cancel() }
+    }
+  }
+
+  private async runDownloadToFile(
+    url: string,
+    h: Record<string, string>,
+    destPath: string,
+    maxBytes: number,
+    formBody: string,
+    call: ActiveCall,
+    onProgress?: (loaded: number) => void
+  ): Promise<number> {
+    const reqHeaders = copyHeaders(h)
+    if (formBody) reqHeaders['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8'
+    const tmpPath = destPath + '.part'
+    let file: fs.File | undefined
+    let written = 0
+    let overflow = false
+    let ioFailed = false
+    const closeFile = (): void => {
+      if (file) {
+        const opened = file
+        file = undefined
+        try { fs.closeSync(opened) } catch (_) {}
+      }
+    }
+    const cleanTmp = (): void => {
+      closeFile()
+      try { fs.unlinkSync(tmpPath) } catch (_) {}
+    }
+    try {
+      await this.fetch((useLanDns: boolean): rcp.Request => {
+        cleanTmp()
+        written = 0
+        overflow = false
+        ioFailed = false
+        file = fs.openSync(tmpPath, fs.OpenMode.CREATE | fs.OpenMode.WRITE_ONLY | fs.OpenMode.TRUNC)
+        const request = formBody ? new rcp.Request(url, 'POST', reqHeaders, formBody) :
+          new rcp.Request(url, 'GET', reqHeaders)
+        const cfg: rcp.Configuration = {
+          proxy: 'no-proxy',
+          transfer: { autoRedirect: false, timeout: { connectMs: 12000, transferMs: 3600000, inactivityMs: 45000 } }
+        }
+        if (useLanDns && this.dns) cfg.dns = this.dns
+        request.configuration = cfg
+        request.destination = (chunk: ArrayBuffer): void => {
+          if (overflow || ioFailed || !chunk.byteLength) return
+          if (written + chunk.byteLength > maxBytes) {
+            overflow = true
+            call.cancel()
+            return
+          }
+          try {
+            if (!file) { ioFailed = true; call.cancel(); return }
+            const n = fs.writeSync(file.fd, chunk)
+            if (n !== chunk.byteLength) { ioFailed = true; call.cancel(); return }
+            written += n
+            onProgress?.(written)
+          } catch (_) {
+            ioFailed = true
+            call.cancel()
+          }
+        }
+        return request
+      }, call, (): boolean => written === 0 && !overflow && !ioFailed)
+    } catch (e) {
+      cleanTmp()
+      if (overflow) throw new Error('文件超出传输上限（' + Math.floor(maxBytes / (1024 * 1024)) + ' MB）')
+      if (ioFailed) throw new Error('写入本机临时文件失败，请检查设备可用空间')
+      throw e as Error
+    }
+    if (overflow) {
+      cleanTmp()
+      throw new Error('文件超出传输上限（' + Math.floor(maxBytes / (1024 * 1024)) + ' MB）')
+    }
+    if (ioFailed) {
+      cleanTmp()
+      throw new Error('写入本机临时文件失败，请检查设备可用空间')
+    }
+    if (call.canceled || this.closed) {
+      cleanTmp()
+      throw new RequestCanceledError()
+    }
+    if (written <= 0) {
+      cleanTmp()
+      throw new Error('未能从群晖读取到媒体内容')
+    }
+    closeFile()
+    try {
+      fs.renameSync(tmpPath, destPath)
+    } catch (_) {
+      cleanTmp()
+      throw new Error('无法保存下载的临时媒体，请检查可用空间')
+    }
+    return written
   }
 
   private async sliceCompact(start: number, count: number): Promise<Part> {

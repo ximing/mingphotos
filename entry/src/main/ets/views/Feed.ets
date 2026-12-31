@@ -64,6 +64,8 @@ export struct Thumb {
   @State item: Frame = new Frame()
   @Prop ratio: number = 1
   @Prop highlight: boolean = false
+  @Prop picking: boolean = false
+  @Prop pickOrder: number = 0
   compact: boolean = false
   tile: boolean = false
   @State private url: string = ''
@@ -176,7 +178,7 @@ export struct Thumb {
       if ((this.url || this.item.sample) && !this.failed) {
         Image(this.item.sample ? (this.item.portrait ? samplePortrait(this.item.sample) :
           sampleImage(this.item.sample)) : this.url)
-          .width('100%').height('100%').objectFit(ImageFit.Cover).autoResize(true)
+          .width('100%').height('100%').objectFit(ImageFit.Cover).autoResize(true).draggable(false)
           .onError(() => { this.failed = true })
       } else if (this.item.portrait || this.tile) {
         if (this.failed && this.item.portrait) {
@@ -205,6 +207,23 @@ export struct Thumb {
       if (this.highlight) {
         Column().width('100%').height('100%').borderRadius(8)
           .border({ width: 3, color: $r('app.color.icon_accent') })
+      }
+      if (this.picking) {
+        if (this.pickOrder > 0) {
+          Column().width('100%').height('100%').borderRadius(this.tile ? 0 : 8)
+            .border({ width: 2.5, color: $r('app.color.brand_accent') })
+        }
+        Stack() {
+          if (this.pickOrder > 0) {
+            Text(String(this.pickOrder)).fontSize(12).fontWeight(FontWeight.Bold)
+              .fontColor($r('app.color.brand_on_accent'))
+          }
+        }
+        .width(24).height(24).borderRadius(12).margin(6)
+        .backgroundColor(this.pickOrder > 0 ? $r('app.color.brand_accent') : $r('app.color.photo_button'))
+        .border({ width: this.pickOrder > 0 ? 0 : 1.5, color: Color.White })
+        .align(Alignment.Center)
+        .position({ right: 0, top: 0 })
       }
     }.width('100%').height(this.tile ? '100%' : undefined).aspectRatio(this.tile ? undefined : this.ratio)
       .backgroundColor($r('app.color.bg_thumb')).borderRadius(this.tile ? 0 : 8).clip(true)
@@ -262,7 +281,12 @@ export struct Timeline {
   @Prop loading: boolean = false
   @Prop error: string = ''
   @Prop empty: string = ''
+  @Prop picking: boolean = false
+  @Prop pickedKeys: string[] = []
+  canPick: boolean = false
   onOpen: (index: number) => void = () => {}
+  onTogglePick: (frame: Frame) => void = () => {}
+  onStartPick: (frame: Frame) => void = () => {}
   onMore: () => void = () => {}
   @State private ratio: number = 1
   private columns: number = 3
@@ -352,6 +376,8 @@ export struct Timeline {
               ForEach(strip.cells, (frame: Frame, index: number) => {
                 Column() {
                   Thumb({ item: frame, library: this.library, ratio: this.ratio,
+                    picking: this.picking && !this.monthly,
+                    pickOrder: this.picking && !this.monthly ? this.pickedKeys.indexOf(frame.selectionKey()) + 1 : 0,
                     highlight: !!this.highlightKey && this.highlightKey === frame.selectionKey() })
                     .reuseId(frame.video() || frame.kind === 'live' ? 'thumb_badge' : 'thumb_plain')
                   if (this.clips) {
@@ -359,7 +385,18 @@ export struct Timeline {
                       .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).width('100%')
                       .padding({ top: 8, bottom: 9, left: 3, right: 3 })
                   }
-                }.layoutWeight(1).onClick(() => this.onOpen(strip.first + index))
+                }.layoutWeight(1)
+                  .gesture(
+                    GestureGroup(GestureMode.Exclusive,
+                      LongPressGesture({ repeat: false, duration: 450 }).onAction(() => {
+                        if (!this.picking && this.canPick && !this.monthly) this.onStartPick(frame)
+                      }),
+                      TapGesture({ count: 1, fingers: 1 }).onAction(() => {
+                        if (this.picking && !this.monthly) this.onTogglePick(frame)
+                        else this.onOpen(strip.first + index)
+                      })
+                    )
+                  )
               }, (frame: Frame) => frame.key())
               ForEach(strip.paddingSlots, (slot: number) => {
                 Blank().layoutWeight(1)

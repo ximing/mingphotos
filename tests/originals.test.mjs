@@ -174,3 +174,18 @@ test('the one confirmed photo request cannot become a batch, path delete or retr
   }
   assert.throws(() => checkSource(file, current + "\nform({method: 'delete', id: ids})"), /NAS/)
 })
+
+test('Moment modules stay isolated from NAS APIs, enforce HTTPS presigned PUT and device-only AppKey storage', () => {
+  const apiFile = 'core/MomentApi.ets'
+  const apiCode = source(apiFile)
+  checkSource(apiFile, apiCode)
+  assert.throws(() => checkSource(apiFile, apiCode + "\nconst x = 'SYNO.Foto.Browse.Item'"), /NAS/)
+  assert.throws(() => checkSource(apiFile, apiCode.replace("if (!url.startsWith('https://'))", "if (!url.startsWith('http://'))")), /Moment/)
+  assert.throws(() => checkSource(apiFile, apiCode.replace("const headers: Record<string, string> = { 'Content-Type': mime }", "const headers: Record<string, string> = { 'authorization': 'x' }")), /Moment/)
+
+  const storeFile = 'core/MomentStore.ets'
+  const storeCode = source(storeFile)
+  checkSource(storeFile, storeCode)
+  assert.throws(() => checkSource(storeFile, storeCode.replace('SyncType.NEVER', 'SyncType.THIS_DEVICE')), /仅限本机/)
+  assert.throws(() => checkSource(storeFile, storeCode + '\nattrs.set(asset.Tag.IS_PERSISTENT, true)'), /接续编号/)
+})

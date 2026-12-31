@@ -24,6 +24,36 @@ interface PhotoDetails {
   thumbnail?: Thumbnail
   resolution?: Resolution
   video_meta?: VideoInfo
+  exif?: PhotoExif
+  address?: PhotoAddress
+  tag?: PhotoNamedItem[]
+  person?: PhotoNamedItem[]
+}
+interface PhotoExif {
+  gps?: PhotoGps
+}
+interface PhotoGps {
+  latitude?: number
+  longitude?: number
+}
+interface PhotoAddress {
+  country?: string
+  state?: string
+  city?: string
+  county?: string
+  village?: string
+  landmark?: string
+  route?: string
+}
+interface PhotoNamedItem {
+  name?: string
+}
+export interface ItemMetadata {
+  lat?: number
+  lng?: number
+  placeName: string
+  people: string[]
+  tags: string[]
 }
 interface Thumbnail {
   unit_id?: number
@@ -749,6 +779,74 @@ export class Photos {
       method: 'streaming', id: String(f.id), type: '"item"', quality: '"high"', use_mov: 'true'}
     if (f.sharedAlbum) args['album_id'] = String(f.sharedAlbum)
     return this.url + '?' + form(args)
+  }
+
+  async itemMetadata(item: Frame): Promise<ItemMetadata> {
+    const empty: ItemMetadata = { placeName: '', people: [], tags: [] }
+    if (!this.sid || item.sample > 0 || item.sharedAlbum > 0 || item.id <= 0) return empty
+    const args: Record<string, string> = {
+      api: this.prefix(item.team) + 'Browse.Item',
+      version: '2',
+      method: 'get',
+      id: JSON.stringify([item.id]),
+      additional: '["exif","address","tag","person"]'
+    }
+    let reply = await this.wire.post(this.url, this.headers(), form(args))
+    if (!reply.success && [101, 120].includes(reply.error?.code ?? 0)) {
+      args['additional'] = '["address","tag"]'
+      reply = await this.wire.post(this.url, this.headers(), form(args))
+    }
+    if (!reply.success) {
+      const code = reply.error?.code ?? 0
+      if ([106, 107, 119].includes(code)) throw new SessionExpiredError(explain(code, false))
+      return empty
+    }
+    const row = reply.data?.list?.find((entry: PhotoRow) => entry.id === item.id)
+    if (!row?.additional) return empty
+    const info = row.additional
+    const result: ItemMetadata = { placeName: '', people: [], tags: [] }
+    const lat = Number(info.exif?.gps?.latitude)
+    const lng = Number(info.exif?.gps?.longitude)
+    if (Number.isFinite(lat) && Number.isFinite(lng) && Math.abs(lat) <= 90 && Math.abs(lng) <= 180 &&
+      (lat !== 0 || lng !== 0)) {
+      result.lat = lat
+      result.lng = lng
+    }
+    if (info.address) {
+      const rawParts = [
+        info.address.city,
+        info.address.county,
+        info.address.village,
+        info.address.route,
+        info.address.landmark
+      ]
+      const cleanParts: string[] = []
+      for (let i = 0; i < rawParts.length; i++) {
+        const part = typeof rawParts[i] === 'string' ? rawParts[i]!.trim() : ''
+        if (part && !cleanParts.includes(part)) cleanParts.push(part)
+      }
+      if (!cleanParts.length) {
+        const fallback = [info.address.country, info.address.state]
+        for (let i = 0; i < fallback.length; i++) {
+          const part = typeof fallback[i] === 'string' ? fallback[i]!.trim() : ''
+          if (part && !cleanParts.includes(part)) cleanParts.push(part)
+        }
+      }
+      result.placeName = cleanParts.slice(0, 3).join(' · ')
+    }
+    if (Array.isArray(info.person)) {
+      for (let i = 0; i < info.person.length; i++) {
+        const name = typeof info.person[i]?.name === 'string' ? info.person[i].name!.trim() : ''
+        if (name && !result.people.includes(name)) result.people.push(name)
+      }
+    }
+    if (Array.isArray(info.tag)) {
+      for (let i = 0; i < info.tag.length; i++) {
+        const name = typeof info.tag[i]?.name === 'string' ? info.tag[i].name!.trim() : ''
+        if (name && !result.tags.includes(name)) result.tags.push(name)
+      }
+    }
+    return result
   }
 }
 

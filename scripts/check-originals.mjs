@@ -83,7 +83,26 @@ export function checkSource(file, text) {
   }
   // Object literals, bracket/dot assignments and query strings. The item
   // browser currently has exactly one conditional method selection.
-  const requests = code.replace(/\bid\s*\?\s*'get'\s*:\s*'list_with_filter'/g, "'get'")
+  let requests = code.replace(/\bid\s*\?\s*'get'\s*:\s*'list_with_filter'/g, "'get'")
+  if (file === 'core/MomentTransfer.ts') {
+    if (/\bSYNO\./i.test(code)) reject('Moment 传输模块不允许访问 NAS 接口')
+    requests = requests.replace(/export interface UploadTicket \{\s*mediaId: string\s*method: string/g,
+      'export interface UploadTicket { mediaId: string')
+  }
+  if (file === 'core/MomentApi.ets') {
+    if (/\bSYNO\./i.test(code)) reject('Moment 客户端不允许访问 NAS 接口')
+    const presignPut = "if (!url.startsWith('https://')) throw new Error('Moment 返回的对象存储上传地址必须为 HTTPS')"
+    const putMethod = 'method: http.RequestMethod.PUT,'
+    const ticketPut = "ticket.method === 'put'"
+    const ticketMulti = "ticket.method === 'multipart'"
+    if (!code.includes(presignPut) || !code.includes(putMethod) ||
+      !code.includes(ticketPut) || !code.includes(ticketMulti) ||
+      !code.includes("const headers: Record<string, string> = { 'Content-Type': mime }")) {
+      reject('Moment 预签名上传校验范围已改变')
+    }
+    requests = requests.replace(putMethod, '').replace(ticketPut, '').replace(ticketMulti, '')
+    code = code.replace(ticketPut, '')
+  }
   for (const match of requests.matchAll(/\bmethod\b(?:['"`]\s*\]?)?\s*[:=]\s*/gi)) {
     const value = requests.slice(match.index + match[0].length)
     const method = /^(['"`])(\w+)\1(?!\s*\+)/.exec(value)?.[2]
@@ -95,11 +114,12 @@ export function checkSource(file, text) {
 
   // Keep the reviewed fields together and pass them directly to send().
   // Ignore whitespace between tokens, preserving literal values.
-  // Only the two local Asset Store writers may replace their own entry.
-  if (file === 'core/VaultStore.ets' && !code.includes('attrs.set(asset.Tag.SYNC_TYPE, asset.SyncType.NEVER)')) {
+  // Only the local Asset Store writers may replace their own entry.
+  if ((file === 'core/VaultStore.ets' || file === 'core/MomentStore.ets') &&
+    !code.includes('attrs.set(asset.Tag.SYNC_TYPE, asset.SyncType.NEVER)')) {
     reject('登录凭据仅限本机使用')
   }
-  let rest = file === 'core/DeviceBinding.ets' || file === 'core/VaultStore.ets' ?
+  let rest = file === 'core/DeviceBinding.ets' || file === 'core/VaultStore.ets' || file === 'core/MomentStore.ets' ?
     code.replace('attrs.set(asset.Tag.CONFLICT_RESOLUTION, asset.ConflictResolution.OVERWRITE)', '') : code
   if (upload) {
     const form = /const\s+fields\s*:[^={]+=\s*\{([^{}]+)\}\s*const\s+reply\s*=\s*await\s+station\.send\(\s*fields\s*,\s*target\s*\)/
