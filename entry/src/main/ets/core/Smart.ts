@@ -1,4 +1,4 @@
-import { Batch, Frame, Photos, PAGE_SIZE, SessionExpiredError, explain, form, frameFrom, sampleFrames } from './Library'
+import { AccessDeniedError, Batch, Frame, Photos, PAGE_SIZE, SessionExpiredError, explain, form, frameFrom, isSpaceDeniedCode, sampleFrames } from './Library'
 import type { PhotoRow, Transport } from './Library'
 
 export type SmartKind = '' | 'recent' | 'people' | 'places' | 'tags'
@@ -126,7 +126,7 @@ export class SmartAlbums {
     if (!reply.success) {
       const code = reply.error?.code ?? 0
       if ([106,107,119].includes(code)) throw new SessionExpiredError(explain(code, false))
-      if ([105,801,803].includes(code)) throw new Error('当前账号没有查看此空间的权限')
+      if (isSpaceDeniedCode(code)) throw new AccessDeniedError('当前账号没有查看此空间的权限')
       if ([101,102,103,104,120].includes(code)) throw new Error('当前群晖不支持此分类，请检查 Photos 版本和设置')
       throw new Error(explain(code, false))
     }

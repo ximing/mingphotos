@@ -1,6 +1,6 @@
 import { SymbolGlyphModifier } from '@kit.ArkUI'
 import { EmptyPhotos } from './BrandArt'
-import { Frame, PhotoAlbum, isSessionExpired, merge, two, withoutPhoto } from '../core/Library'
+import { Frame, PhotoAlbum, isAccessDenied, isSessionExpired, merge, two, withoutPhoto } from '../core/Library'
 import { Library } from '../core/Media'
 import { SmartView, smartTitle } from '../core/Smart'
 import { NameHit, SearchQuery, searchMedia, searchNames } from '../core/Search'
@@ -20,6 +20,7 @@ export struct PhotoSearch {
   @Prop @Watch('retry') revision: number = 0
   back: () => void = () => {}
   expired: () => void = () => {}
+  onSwitchPersonal?: () => void = undefined
   @Prop returnKey: string = ''
   @Prop @Watch('forgetResult') removed: Frame = new Frame()
   @Prop picking: boolean = false
@@ -40,6 +41,7 @@ export struct PhotoSearch {
   @State private loading: boolean = false
   @State private more: boolean = false
   @State private error: string = ''
+  @State private spaceDenied: boolean = false
   private generation: number = 0
   private cursor: number = 0
   private query: SearchQuery = new SearchQuery('', '')
@@ -93,6 +95,7 @@ export struct PhotoSearch {
     this.loading = false
     this.more = false
     this.error = ''
+    this.spaceDenied = false
   }
 
   private choose(scope: SearchScope): void {
@@ -125,6 +128,7 @@ export struct PhotoSearch {
     const id = this.generation
     this.loading = true
     this.error = ''
+    this.spaceDenied = false
     try {
       // Keep sparse results discoverable without scanning a large NAS forever.
       for (let i = 0; i < 4 && this.more; i++) {
@@ -152,7 +156,15 @@ export struct PhotoSearch {
       }
     } catch (e) {
       if (id !== this.generation) return
-      this.error = (e as Error).message || '暂时无法完成搜索'
+      const inSharedSpace = this.team && !lib.demo && !this.album.id &&
+        this.scope !== 'mine' && this.scope !== 'received'
+      if (inSharedSpace && isAccessDenied(e)) {
+        this.spaceDenied = true
+        this.error = ''
+      } else {
+        this.spaceDenied = false
+        this.error = (e as Error).message || '暂时无法完成搜索'
+      }
       if (isSessionExpired(e)) this.expired()
     } finally {
       if (id === this.generation) {
@@ -195,23 +207,44 @@ export struct PhotoSearch {
         $r('app.color.brand_text') : $r('app.color.text_muted'))
       .border({ width: { bottom: 2 }, color: this.scope === value || (value === 'mine' && this.scope === 'received') ?
         $r('app.color.brand_accent') : Color.Transparent })
+      .accessibilityText((this.scope === value || (value === 'mine' && this.scope === 'received')) ?
+        label + '，已选中' : label)
       .onClick(() => this.choose(value === 'mine' && this.scope === 'received' ? 'received' : value))
   }
 
   @Builder
-  chip(label: string, active: boolean, action: () => void) {
+  chip(label: string, action: () => void) {
     Text(label).fontSize(14).maxLines(1).textAlign(TextAlign.Center).height(34).borderRadius(18)
-      .fontColor(active ? $r('app.color.brand_on_accent') : $r('app.color.brand_text'))
-      .backgroundColor(active ? $r('app.color.brand_accent') : $r('app.color.bg_chip'))
+      .fontColor($r('app.color.brand_text'))
+      .backgroundColor($r('app.color.bg_chip'))
       .padding({ left: 14, right: 14 }).onClick(() => action())
   }
 
+  // Read reactive @State directly through `this` inside each @Builder rather
+  // than passing a boolean by value, so ArkUI refreshes highlights immediately.
   @Builder
   filter(label: string, value: string) {
-    this.chip(label, this.kind === value, () => {
-      this.kind = value
-      this.submit()
-    })
+    Text(label).fontSize(14).maxLines(1).textAlign(TextAlign.Center).height(34).borderRadius(18)
+      .fontWeight(this.kind === value ? FontWeight.Medium : FontWeight.Regular)
+      .fontColor(this.kind === value ? $r('app.color.brand_on_accent') : $r('app.color.brand_text'))
+      .backgroundColor(this.kind === value ? $r('app.color.brand_accent') : $r('app.color.bg_chip'))
+      .padding({ left: 14, right: 14 })
+      .accessibilityText(this.kind === value ? label + '，已选中' : label)
+      .onClick(() => {
+        this.kind = value
+        this.submit()
+      })
+  }
+
+  @Builder
+  albumChip(label: string, value: SearchScope) {
+    Text(label).fontSize(14).maxLines(1).textAlign(TextAlign.Center).height(34).borderRadius(18)
+      .fontWeight(this.scope === value ? FontWeight.Medium : FontWeight.Regular)
+      .fontColor(this.scope === value ? $r('app.color.brand_on_accent') : $r('app.color.brand_text'))
+      .backgroundColor(this.scope === value ? $r('app.color.brand_accent') : $r('app.color.bg_chip'))
+      .padding({ left: 14, right: 14 })
+      .accessibilityText(this.scope === value ? label + '，已选中' : label)
+      .onClick(() => this.choose(value))
   }
 
   @Builder
@@ -235,8 +268,8 @@ export struct PhotoSearch {
             this.filter('视频', 'video')
             this.filter('DJI', 'dji')
           } else {
-            this.chip('我的相册', this.scope === 'mine', () => this.choose('mine'))
-            this.chip('共享给我', this.scope === 'received', () => this.choose('received'))
+            this.albumChip('我的相册', 'mine')
+            this.albumChip('共享给我', 'received')
           }
         }.padding({ left: 18, right: 18 })
       }.width('100%').height(52).align(Alignment.Start).scrollable(ScrollDirection.Horizontal)
@@ -267,7 +300,7 @@ export struct PhotoSearch {
           Flex({ wrap: FlexWrap.Wrap }) {
             ForEach(['今天', '本月', '今年', '去年'], (label: string, index: number) => {
               Column() {
-                this.chip(label, false, () => this.shortcut(index))
+                this.chip(label, () => this.shortcut(index))
               }.margin({ right: 8, bottom: 8 })
             })
           }.width('100%')
@@ -285,7 +318,7 @@ export struct PhotoSearch {
           Flex({ wrap: FlexWrap.Wrap }) {
             ForEach(this.recent, (word: string) => {
               Column() {
-                this.chip(word, false, () => { this.draft = word; this.submit() })
+                this.chip(word, () => { this.draft = word; this.submit() })
               }.constraintSize({ maxWidth: '100%' }).margin({ right: 8, bottom: 8 })
             }, (word: string) => word)
           }.width('100%')
@@ -323,6 +356,21 @@ export struct PhotoSearch {
         Column({ space: 12 }) {
           if (this.loading) {
             LoadingProgress().width(30).height(30).color($r('app.color.icon_accent'))
+          } else if (this.spaceDenied) {
+            EmptyPhotos()
+            Text('当前账号暂未开通共享空间').fontSize(16).fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.text_primary')).textAlign(TextAlign.Center)
+            Text('该群晖账号尚未开启共享空间或缺少读取权限。如需浏览，请由管理员在群晖 Synology Photos「设置 → 共享空间」中开启访问权限。')
+              .fontSize(14).lineHeight(22).fontColor($r('app.color.text_muted')).textAlign(TextAlign.Center)
+              .constraintSize({ maxWidth: 320 })
+            Row({ space: 10 }) {
+              if (this.onSwitchPersonal) {
+                Button('切回个人空间').fontSize(14).backgroundColor($r('app.color.brand_accent'))
+                  .fontColor($r('app.color.brand_on_accent')).onClick(() => this.onSwitchPersonal?.())
+              }
+              Button('重新检查').fontSize(14).backgroundColor($r('app.color.bg_chip'))
+                .fontColor($r('app.color.brand_text')).onClick(() => this.load())
+            }
           } else if (this.error || this.more) {
             if (this.error) { Text(this.error).fontSize(14).fontColor($r('app.color.error_text')) }
             Button(this.error ? '重试' : '查找下一页').fontSize(14).onClick(() => this.load())
@@ -344,7 +392,8 @@ export struct PhotoSearch {
         this.suggestions()
       } else {
         Row() {
-          Text(this.contextLabel() + '  ·  ' + (this.loading ? '正在搜索' : this.error ? '搜索未完成' :
+          Text(this.contextLabel() + '  ·  ' + (this.loading ? '正在搜索' : this.spaceDenied ? '暂未开通共享空间' :
+            this.error ? '搜索未完成' :
             (this.more ? '已找到 ' : '共 ') + (this.scope === 'media' ? this.frames.length : this.hits.length) + ' 项'))
             .fontSize(13).fontColor($r('app.color.text_muted')).layoutWeight(1)
           if (this.scope === 'media' && !this.library?.demo && this.frames.length > 0) {
@@ -359,7 +408,8 @@ export struct PhotoSearch {
         if (this.scope === 'media') {
           Column() {
             Timeline({ library: this.library, frames: this.frames, returnKey: this.returnKey, search: true, more: this.more,
-              loading: this.loading, error: this.error, empty: '没有匹配项，试试其他关键词或日期',
+              loading: this.loading, error: this.error, spaceDenied: this.spaceDenied,
+              onSwitchPersonal: this.onSwitchPersonal, empty: '没有匹配项，试试其他关键词或日期',
               picking: this.picking, pickedKeys: this.pickedKeys, canPick: !this.library?.demo,
               onTogglePick: (frame: Frame) => this.onTogglePick(frame),
               onStartPick: (frame: Frame) => this.onStartPick(frame),

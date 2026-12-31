@@ -1,6 +1,6 @@
 import { sampleImage } from '../core/Sample'
 import { fileUri } from '@kit.CoreFileKit'
-import { day, Frame, galleryColumns, isSessionExpired, merge, Selection } from '../core/Library'
+import { day, Frame, galleryColumns, isAccessDenied, isSessionExpired, merge, Selection } from '../core/Library'
 import { batchSize, moments, momentQueue, momentSlot, nextMoment, yearsAgo } from '../core/Memories'
 import { Library } from '../core/Media'
 import { storyHeight } from '../core/Layout'
@@ -57,6 +57,7 @@ export struct Desk {
   openFrame: (f: Frame) => void = () => {}
   onToggle: (f: Frame) => Promise<void> = async () => {}
   onSessionExpired: () => void = () => {}
+  onSwitchPersonal?: () => void = undefined
   @StorageProp('foreground') @Watch('resume') private visible: boolean = true
   @State private paneWidth: number = 360
   @State private paneHeight: number = 640
@@ -64,6 +65,7 @@ export struct Desk {
   @State private current: number = 0
   @State private loading: boolean = false
   @State private warning: string = ''
+  @State private spaceDenied: boolean = false
   @State private now: Date = new Date()
   private storyFeed: Feed<Frame> = new Feed<Frame>()
   private recent: Frame[] = []
@@ -107,6 +109,7 @@ export struct Desk {
     this.now = new Date()
     this.schedule()
     this.warning = ''
+    this.spaceDenied = false
     this.loading = false
     this.more = true
     this.pageOffset = 0
@@ -123,6 +126,7 @@ export struct Desk {
     if (!library || this.loading || !this.more) return
     this.loading = true
     this.warning = ''
+    this.spaceDenied = false
     try {
       const page = await library.page(this.team, false, this.pageOffset)
       if (sequence !== this.sequence) return
@@ -134,7 +138,13 @@ export struct Desk {
       if (!this.selecting || !this.photos.length) this.rebuild()
     } catch (e) {
       if (sequence !== this.sequence) return
-      this.warning = '暂时无法读取照片'
+      if (this.team && !library.demo && isAccessDenied(e)) {
+        this.spaceDenied = true
+        this.warning = ''
+      } else {
+        this.spaceDenied = false
+        this.warning = '暂时无法读取照片'
+      }
       if (!library.demo && isSessionExpired(e)) this.onSessionExpired()
     } finally {
       if (sequence === this.sequence) this.loading = false
@@ -258,6 +268,14 @@ export struct Desk {
             .fontColor($r('app.color.text_primary'))
           if (this.loading) {
             LoadingProgress().width(27).height(27).color($r('app.color.icon_accent'))
+          } else if (this.spaceDenied) {
+            Text('当前账号暂未开通共享空间，可在顶部切回个人空间')
+              .fontColor($r('app.color.text_secondary')).fontSize(14).textAlign(TextAlign.Center)
+            if (this.onSwitchPersonal) {
+              Button('切回个人空间').height(34).fontSize(13)
+                .backgroundColor($r('app.color.brand_accent')).fontColor($r('app.color.brand_on_accent'))
+                .onClick(() => this.onSwitchPersonal?.())
+            }
           } else {
             Text('暂无可推荐的照片')
               .fontColor($r('app.color.text_secondary')).fontSize(14).textAlign(TextAlign.Center)
@@ -316,6 +334,12 @@ export struct Desk {
         })
       if (this.loading) {
         LoadingProgress().width(26).height(26).color($r('app.color.icon_accent'))
+      } else if (this.spaceDenied) {
+        Text('当前账号暂未开通共享空间').fontSize(14).fontColor($r('app.color.text_secondary'))
+        if (this.onSwitchPersonal) {
+          Button('切回个人空间').height(36).onClick(() => this.onSwitchPersonal?.())
+            .backgroundColor($r('app.color.brand_accent')).fontColor($r('app.color.brand_on_accent'))
+        }
       } else if (this.warning || (!this.pickerCount && this.more)) {
         Button(this.warning ? '重试' : '继续查找照片').height(36).onClick(() => this.load())
           .backgroundColor($r('app.color.brand_accent')).fontColor($r('app.color.brand_on_accent'))

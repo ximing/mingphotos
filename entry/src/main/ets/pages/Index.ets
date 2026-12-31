@@ -8,7 +8,7 @@ import { loginLayout, SafeInsets } from '../core/Layout'
 import { backupTitle, BackupPane } from '../views/BackupPane'
 import { common } from '@kit.AbilityKit'
 import { fileIo as fs } from '@kit.CoreFileKit'
-import { AccessDeniedError, Frame, PhotoAlbum, Selection, merge, isSessionExpired, LoginRejectedError, canDeletePhoto, samePhoto, withoutPhoto, frameIndex } from '../core/Library'
+import { AccessDeniedError, Frame, PhotoAlbum, Selection, merge, isAccessDenied, isSessionExpired, LoginRejectedError, canDeletePhoto, samePhoto, withoutPhoto, frameIndex } from '../core/Library'
 import { Library, saveFile, discard } from '../core/Media'
 import { readDiag, clearDiag, recordDiag } from '../core/Diag'
 import { Picks } from '../widget/Picks'
@@ -101,6 +101,7 @@ struct Index {
   @State private loading: boolean = false
   @State private more: boolean = true
   @State private error: string = ''
+  @State private spaceDenied: boolean = false
   @State private active: number = -1
   // The gallery and search list stay mounted under Viewer. Only notify the
   // originating list on dismissal, never for intermediate swipes.
@@ -383,6 +384,7 @@ struct Index {
         this.searchRevision++
       } else if (retry === 'load') {
         this.error = ''
+        this.spaceDenied = false
         this.load()
       } else if (retry === 'selection' && sel) {
         this.openSelection(sel)
@@ -398,6 +400,7 @@ struct Index {
         this.queue.run()
       } else if (this.showingItems() && this.error) {
         this.error = ''
+        this.spaceDenied = false
         this.load()
       }
     } catch (e) {
@@ -618,6 +621,7 @@ struct Index {
     this.loading = false
     this.more = false
     this.error = ''
+    this.spaceDenied = false
     if (!wasDemo || this.openPick.startsWith('d')) this.openPick = ''
     this.library?.close(true)
     this.library = undefined
@@ -758,6 +762,7 @@ struct Index {
     const id = this.generation
     this.loading = true
     this.error = ''
+    this.spaceDenied = false
     try {
       if (this.folderMode() && this.moreFolders) {
         const dirs = await this.library.gallery.folders(this.team, this.folderId, this.folderCursor)
@@ -789,7 +794,14 @@ struct Index {
       if (stuck) this.toast('群晖返回了重复页，已暂停翻页')
     } catch (e) {
       if (id === this.generation) {
-        this.error = (e as Error).message || '读取照片失败'
+        const inSharedSpace = this.tab === ALBUMS ? (!!this.smart.kind && this.smart.team) : (this.tab < 2 && this.team)
+        if (inSharedSpace && !this.library?.demo && isAccessDenied(e)) {
+          this.spaceDenied = true
+          this.error = ''
+        } else {
+          this.spaceDenied = false
+          this.error = (e as Error).message || '读取照片失败'
+        }
         if (!this.library?.demo && isSessionExpired(e)) {
           this.promptReauth('load')
         }
@@ -812,6 +824,7 @@ struct Index {
     this.cursor = 0
     this.frames = []
     this.error = ''
+    this.spaceDenied = false
     this.loading = false
     this.more = true
     if (this.showingItems()) this.load()
@@ -1135,6 +1148,17 @@ struct Index {
     this.reset()
   }
 
+  private switchToPersonal(): void {
+    if (this.tab === ALBUMS) {
+      this.albumTeam = false
+      if (this.smart.kind) {
+        this.openSmart(new SmartView(this.smart.kind, false))
+      }
+      return
+    }
+    this.selectSpace(0)
+  }
+
   @Builder
   spacePicker() {
     Select([{ value: '个人空间' }, { value: '共享空间' }])
@@ -1312,7 +1336,8 @@ struct Index {
                 SmartGroups({ library: this.library, view: new SmartView(this.smart.kind, this.smart.team),
                   revision: this.smartRevision, visible: !this.smart.group,
                   select: (group: SmartGroup) => this.openSmart(new SmartView(this.smart.kind, this.smart.team, group)),
-                  expired: () => this.promptReauth('smart') })
+                  expired: () => this.promptReauth('smart'),
+                  onSwitchPersonal: () => this.switchToPersonal() })
               }, (scope: string) => scope)
             }
           }
@@ -1338,13 +1363,15 @@ struct Index {
               remove: (p: Selection) => this.remove(p),
               openFrame: (f: Frame) => { this.single = [f]; this.active = 0 },
               onToggle: (f: Frame) => this.toggle(f),
-              onSessionExpired: () => this.promptReauth('desk')
+              onSessionExpired: () => this.promptReauth('desk'),
+              onSwitchPersonal: () => this.switchToPersonal()
             })
           } else if (this.tab === 0 && this.photoView.mode === 'year') {
             ForEach([this.generation], (n: number) => {
               Years({ library: this.library, team: this.team,
                 select: (stamp: number) => this.openPhotos(this.photoView.zoom(stamp)),
-                expired: () => this.promptReauth('years') })
+                expired: () => this.promptReauth('years'),
+                onSwitchPersonal: () => this.switchToPersonal() })
             }, (n: number) => 'years-' + n)
           } else if (this.showingItems()) {
             ForEach([this.generation], (n: number) => {
@@ -1359,7 +1386,8 @@ struct Index {
                 onStartPick: (frame: Frame) => this.startMomentPicking(frame),
                 onFolder: (dir: PhotoFolder) => this.openPhotos(this.photoView.enter(dir)),
                 recent: this.smart.kind === 'recent', more: this.more, loading: this.loading,
-                error: this.error, empty:
+                error: this.error, spaceDenied: this.spaceDenied,
+                onSwitchPersonal: () => this.switchToPersonal(), empty:
                   this.folderMode() ? '此文件夹为空' :
                   this.smart.kind === 'recent' ? '近 30 天没有新添加的照片或视频' :
                   this.tab === ALBUMS ? '这个相册还没有照片或视频' : this.tab === 1 ? '这个空间还没有视频' : '这个空间还没有照片或视频',
@@ -1585,6 +1613,7 @@ struct Index {
                   album: this.album, smart: this.smart, folder: this.folderMode() ? this.folderId : -1,
                   albums: this.tab === ALBUMS, received: this.received, videos: this.tab === 1,
                   revision: this.searchRevision, expired: () => this.promptReauth('search'),
+                  onSwitchPersonal: () => { this.stopMomentPicking(); this.search = false; this.switchToPersonal() },
                   back: () => { this.stopMomentPicking(); this.search = false },
                   returnKey: this.searchTarget, removed: this.removedResult,
                   picking: this.momentPicking, pickedKeys: this.momentPickedKeys,

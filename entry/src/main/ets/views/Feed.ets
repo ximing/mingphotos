@@ -280,6 +280,7 @@ export struct Timeline {
   @Prop more: boolean = false
   @Prop loading: boolean = false
   @Prop error: string = ''
+  @Prop spaceDenied: boolean = false
   @Prop empty: string = ''
   @Prop picking: boolean = false
   @Prop pickedKeys: string[] = []
@@ -288,6 +289,7 @@ export struct Timeline {
   onTogglePick: (frame: Frame) => void = () => {}
   onStartPick: (frame: Frame) => void = () => {}
   onMore: () => void = () => {}
+  onSwitchPersonal?: () => void = undefined
   @State private ratio: number = 1
   private columns: number = 3
   private source: Feed<Strip> = new Feed<Strip>()
@@ -409,6 +411,21 @@ export struct Timeline {
         Column({ space: 14 }) {
           if (this.loading) {
             LoadingProgress().width(32).height(32).color($r('app.color.icon_accent'))
+          } else if (this.spaceDenied) {
+            EmptyPhotos()
+            Text('当前账号暂未开通共享空间').fontSize(16).fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.text_primary')).textAlign(TextAlign.Center)
+            Text('该群晖账号尚未开启共享空间或缺少读取权限。如需浏览，请由管理员在群晖 Synology Photos「设置 → 共享空间」中开启访问权限。')
+              .fontSize(14).lineHeight(22).fontColor($r('app.color.text_muted')).textAlign(TextAlign.Center)
+              .constraintSize({ maxWidth: 320 })
+            Row({ space: 10 }) {
+              if (this.onSwitchPersonal) {
+                Button('切回个人空间').fontSize(14).fontColor($r('app.color.brand_on_accent'))
+                  .backgroundColor($r('app.color.brand_accent')).onClick(() => this.onSwitchPersonal?.())
+              }
+              Button('重新检查').fontSize(14).fontColor($r('app.color.brand_text'))
+                .backgroundColor($r('app.color.bg_chip')).onClick(() => this.onMore())
+            }
           } else if (this.error) {
             Text(this.error).fontSize(14).fontColor($r('app.color.error_text')).textAlign(TextAlign.Center)
             Button('重新载入').fontSize(14).fontColor($r('app.color.brand_on_accent'))
@@ -443,7 +460,7 @@ export struct Timeline {
         }
       })
       .onReachEnd(() => {
-        if (!this.search && this.more && (this.frames.length || this.folders.length) && !this.loading && !this.error) this.onMore()
+        if (!this.search && this.more && (this.frames.length || this.folders.length) && !this.loading && !this.error && !this.spaceDenied) this.onMore()
       })
   }
 }

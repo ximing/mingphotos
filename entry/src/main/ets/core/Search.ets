@@ -1,4 +1,4 @@
-import { Batch, Frame, PAGE_SIZE, PhotoAlbum, Photos, SessionExpiredError, explain, form, frameFrom } from './Library'
+import { AccessDeniedError, Batch, Frame, PAGE_SIZE, PhotoAlbum, Photos, SessionExpiredError, explain, form, frameFrom, isSpaceDeniedCode } from './Library'
 import type { Transport } from './Library'
 import { browse, dateQuery, inside } from './Discovery'
 import type { TimeWindow } from './Discovery'
@@ -55,6 +55,7 @@ export async function keywordPage(api: Photos, wire: Transport, team: boolean, k
   if (!reply.success) {
     const code = reply.error?.code ?? 0
     if ([106, 107, 119].includes(code)) throw new SessionExpiredError()
+    if (isSpaceDeniedCode(code)) throw new AccessDeniedError(explain(code, false))
     if ([102, 103, 104, 120].includes(code)) throw new Error('此版本的群晖不支持关键词搜索，请试试按日期查找')
     throw new Error(explain(code, false))
   }

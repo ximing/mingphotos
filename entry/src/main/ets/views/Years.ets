@@ -1,5 +1,5 @@
 import { EmptyPhotos } from './BrandArt'
-import { Frame, isSessionExpired } from '../core/Library'
+import { Frame, isAccessDenied, isSessionExpired } from '../core/Library'
 import { PhotoYear, yearSlots } from '../core/Gallery'
 import type { PhotoMode } from '../core/Gallery'
 import { Library } from '../core/Media'
@@ -157,9 +157,11 @@ export struct Years {
   team: boolean = false
   select: (stamp: number) => void = () => {}
   expired: () => void = () => {}
+  onSwitchPersonal?: () => void = undefined
   @State private columns: number = 8
   @State private loading: boolean = false
   @State private error: string = ''
+  @State private spaceDenied: boolean = false
   @State private count: number = 0
   private source: Feed<PhotoYear> = new Feed<PhotoYear>()
   private generation: number = 0
@@ -172,6 +174,7 @@ export struct Years {
     const id = ++this.generation
     this.loading = true
     this.error = ''
+    this.spaceDenied = false
     try {
       const years = await this.library.years(this.team)
       if (id !== this.generation) return
@@ -179,7 +182,13 @@ export struct Years {
       this.source.update(years)
     } catch (e) {
       if (id !== this.generation) return
-      this.error = (e as Error).message || '暂时无法读取日期索引'
+      if (this.team && !this.library.demo && isAccessDenied(e)) {
+        this.spaceDenied = true
+        this.error = ''
+      } else {
+        this.spaceDenied = false
+        this.error = (e as Error).message || '暂时无法读取日期索引'
+      }
       if (isSessionExpired(e)) this.expired()
     } finally {
       if (id === this.generation) this.loading = false
@@ -199,6 +208,21 @@ export struct Years {
           Column({ space: 14 }) {
             if (this.loading) {
               LoadingProgress().width(30).height(30).color($r('app.color.icon_accent'))
+            } else if (this.spaceDenied) {
+              EmptyPhotos()
+              Text('当前账号暂未开通共享空间').fontSize(16).fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.text_primary')).textAlign(TextAlign.Center)
+              Text('该群晖账号尚未开启共享空间或缺少读取权限。如需浏览，请由管理员在群晖 Synology Photos「设置 → 共享空间」中开启访问权限。')
+                .fontSize(14).lineHeight(22).fontColor($r('app.color.text_muted')).textAlign(TextAlign.Center)
+                .constraintSize({ maxWidth: 320 })
+              Row({ space: 10 }) {
+                if (this.onSwitchPersonal) {
+                  Button('切回个人空间').fontSize(14).backgroundColor($r('app.color.brand_accent'))
+                    .fontColor($r('app.color.brand_on_accent')).onClick(() => this.onSwitchPersonal?.())
+                }
+                Button('重新检查').fontSize(14).backgroundColor($r('app.color.bg_chip'))
+                  .fontColor($r('app.color.brand_text')).onClick(() => this.load())
+              }
             } else if (this.error) {
               Text(this.error).fontSize(14).fontColor($r('app.color.error_text')).textAlign(TextAlign.Center)
               Button('重新载入').fontSize(14).backgroundColor($r('app.color.brand_accent'))

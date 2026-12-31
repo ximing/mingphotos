@@ -407,6 +407,10 @@ export class Batch {
   more: boolean = false
 }
 
+export function isSpaceDeniedCode(code: number): boolean {
+  return code === 105 || (code >= 800 && code <= 804)
+}
+
 export function explain(code: number, login: boolean): string {
   if (login && code === 400) return '账号或密码不正确，请核对后再试'
   if (login && code === 401) return '此账号已停用'
@@ -415,7 +419,7 @@ export function explain(code: number, login: boolean): string {
   if (login && code === 404) return '验证码无效，请使用最新的验证码'
   if (login && code === 406) return '需要两步验证，请先在 DSM 确认账号设置'
   if (login && code === 407) return '群晖暂时限制了登录，请稍后再试'
-  if (code === 105 || code === 803) return '账号没有此空间的访问权限'
+  if (isSpaceDeniedCode(code)) return '账号没有此空间的访问权限'
   if (code === 106 || code === 107 || code === 119) return '会话已失效，请重新登录'
   if (code === 102 || code === 103 || code === 104) return '请确认群晖已安装兼容的 Synology Photos'
   return '群晖未完成请求（' + code + '）'
@@ -423,6 +427,10 @@ export function explain(code: number, login: boolean): string {
 
 export class AccessDeniedError extends Error {
   constructor(message: string) { super(message) }
+}
+
+export function isAccessDenied(err: unknown): boolean {
+  return err instanceof AccessDeniedError
 }
 
 export class SessionExpiredError extends Error {
@@ -520,7 +528,7 @@ export class Photos {
     if (!reply.success) {
       const code = reply.error?.code ?? 0
       if ([106, 107, 119].includes(code)) throw new SessionExpiredError(explain(code, false))
-      if ([105, 609, 803].includes(code)) throw new AccessDeniedError('没有查看权限，请检查相册是否仍在共享')
+      if (code === 609 || isSpaceDeniedCode(code)) throw new AccessDeniedError('没有查看权限，请检查相册是否仍在共享')
       throw new Error(explain(code, false))
     }
     const rows = reply.data?.list
@@ -669,7 +677,7 @@ export class Photos {
       if (videos) args['item_type'] = '[-2]'
     }
     let result = await this.wire.post(this.url, this.headers(), form(args))
-    if (!id && !result.success && [103, 104, 120].includes(result.error?.code ?? 0)) {
+    if (!id && !result.success && [101, 103, 104, 120].includes(result.error?.code ?? 0)) {
       const legacy: Record<string, string> = {
         api: args['api'], method: 'list', version: '2', limit: String(PAGE_SIZE),
         offset: String(offset), additional: args['additional']
@@ -680,7 +688,7 @@ export class Photos {
     if (!result.success) {
       const code = result.error?.code ?? 0
       if ([106, 107, 119].includes(code)) throw new SessionExpiredError(explain(code, false))
-      if ([105, 803].includes(code)) throw new AccessDeniedError(explain(code, false))
+      if (isSpaceDeniedCode(code)) throw new AccessDeniedError(explain(code, false))
       throw new Error(explain(code, false))
     }
     const rows = result.data?.list
@@ -720,7 +728,7 @@ export class Photos {
     if (reply.success !== true) {
       const code = reply.error?.code ?? 0
       if ([106, 107, 119].includes(code)) throw new SessionExpiredError()
-      if ([105, 609, 803].includes(code)) throw new AccessDeniedError('没有删除这张照片的权限')
+      if (code === 609 || isSpaceDeniedCode(code)) throw new AccessDeniedError('没有删除这张照片的权限')
       throw new Error('群晖未完成删除，请检查权限并刷新列表（' + code + '）')
     }
     // Some servers acknowledge requests even when no item was removed.

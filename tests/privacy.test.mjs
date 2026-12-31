@@ -12,13 +12,28 @@ const login = read('entry/src/main/ets/views/Connect.ets')
 const page = read('entry/src/main/ets/pages/Index.ets')
 const sheet = read('entry/src/main/ets/views/PrivacySheet.ets')
 
-test('public HTML and picker app share the same offline policy, updated together', () => {
+test('public HTML and picker app share the same offline policy and sensitive highlights, updated together', () => {
   execFileSync(process.execPath, ['scripts/build-privacy.mjs', '--check'], { cwd: root })
   const html = read('docs/privacy.html')
   assert.doesNotMatch(html, /<script|<iframe|<img|https?:\/\/|【|相册版除手选/)
-  const paragraphs = [...html.matchAll(/<(h1|h2|p)>(.*?)<\/\1>/gs)].map(m => m[2])
+  const stripTags = s => s.replace(/<strong class="sensitive">(.*?)<\/strong>/gs, '$1')
+  const paragraphs = [...html.matchAll(/<(h1|h2|p)>(.*?)<\/\1>/gs)].map(m => stripTags(m[2]))
   assert.deepEqual(paragraphs, [policyTitle, ...policySections(false).flatMap(s => [s.title, ...s.paragraphs])])
   assert.match(html, /本版只支持手动选择/)
+  const htmlSensitive = [...html.matchAll(/<strong class="sensitive">(.*?)<\/strong>/gs)].map(m => m[1])
+  const appSensitive = policySections(false).flatMap(s =>
+    s.richParagraphs.flatMap(spans => spans.filter(span => span.sensitive).map(span => span.text)))
+  assert.deepEqual(htmlSensitive, appSensitive)
+  assert.ok(appSensitive.length >= 20, 'sensitive highlights should cover all sensitive info categories')
+  const joinedSensitive = appSensitive.join(' ')
+  for (const term of ['群晖账号、密码', '两步验证码', '会话凭据', '设备令牌', 'AppKey', '照片和视频', '拍摄地点', '地点坐标', '人脸检测', '不满十四周岁儿童的个人信息']) {
+    assert.ok(joinedSensitive.includes(term), 'missing sensitive highlight for: ' + term)
+  }
+  assert.match(html, /\.sensitive\{[^}]*font-weight:700[^}]*font-size:1\.06em[^}]*color:#a32800[^}]*text-decoration:underline/)
+  assert.match(sheet, /Span\(span\.text\)/)
+  assert.match(sheet, /FontWeight\.Bold/)
+  assert.match(sheet, /TextDecorationType\.Underline/)
+  assert.match(sheet, /fontSize\(span\.sensitive \? 17 : 16\)/)
 })
 
 test('settings and privacy text agree on desktop sharing sources and automatic preview limits', () => {

@@ -6,7 +6,7 @@ import path from 'node:path'
 import { registerHooks, stripTypeScriptTypes } from 'node:module'
 import { BackupQueue, BackupConfig, forOwner } from '../entry/src/main/ets/core/Queue.ts'
 import { sanitizeDiag, recordDiag, readDiag, clearDiag } from '../entry/src/main/ets/core/Diag.ts'
-import { Photos, SessionExpiredError, isSessionExpired } from '../entry/src/main/ets/core/Library.ts'
+import { AccessDeniedError, Photos, SessionExpiredError, explain, isAccessDenied, isSessionExpired, isSpaceDeniedCode } from '../entry/src/main/ets/core/Library.ts'
 
 const tick = () => new Promise(resolve => setImmediate(resolve))
 const item = (i, extra = {}) => ({
@@ -226,7 +226,7 @@ test('FormKit form_config removes deprecated colorMode and Picks closes FDs dete
   }
   registerHooks({
     resolve(spec, ctx, next) {
-      if (spec.startsWith('@kit.') || ['../core/Media','../core/Wire','../core/VaultStore'].includes(spec)) return { url: 'mock:enh-widget', shortCircuit: true }
+      if (spec.startsWith('@kit.') || ['../core/Media','../core/Wire','../core/VaultStore','./Wire'].includes(spec)) return { url: 'mock:enh-widget', shortCircuit: true }
       if (spec.startsWith('.') && !path.extname(spec)) {
         const ext = ['./Picks','./Recommendations','./CardSource','./Focus'].includes(spec) ? '.ets' : '.ts'
         return { url: new URL(spec + ext, ctx.parentURL).href, shortCircuit: true }
@@ -277,4 +277,63 @@ test('FormKit form_config removes deprecated colorMode and Picks closes FDs dete
   form.onStop()
   assert.equal(openFds.size, 0, 'onStop must close all remaining addFds')
   assert.equal(closedCount, 3)
+})
+
+test('shared space permission codes 105 and 800-804 throw AccessDeniedError across photos, videos, timeline, folders, smart and search', async () => {
+  const { Gallery } = await import('../entry/src/main/ets/core/Gallery.ts')
+  const { SmartAlbums, SmartView } = await import('../entry/src/main/ets/core/Smart.ts')
+  const { byDate } = await import('../entry/src/main/ets/core/Dates.ets')
+  const { keywordPage } = await import('../entry/src/main/ets/core/Search.ets')
+  for (const code of [105, 800, 801, 802, 803, 804]) {
+    assert.equal(isSpaceDeniedCode(code), true, 'expected space denied code ' + code)
+    assert.equal(explain(code, false), '账号没有此空间的访问权限')
+    const wire = {
+      async post(_url, _headers, body) {
+        const q = new URLSearchParams(body)
+        if (q.get('method') === 'login') return { success: true, data: { sid: 's', synotoken: 't' } }
+        return { success: false, error: { code } }
+      }
+    }
+    const api = new Photos('https://example.test:5001', wire)
+    await api.login('user', 'pass', '')
+
+    for (const videos of [false, true]) {
+      await assert.rejects(() => api.list(true, videos, 0), err => err instanceof AccessDeniedError && isAccessDenied(err))
+    }
+    const gallery = new Gallery(api, wire)
+    await assert.rejects(() => gallery.years(true), err => err instanceof AccessDeniedError && isAccessDenied(err))
+    await assert.rejects(() => gallery.folders(true, 0, 0), err => err instanceof AccessDeniedError && isAccessDenied(err))
+    const smart = new SmartAlbums(api, wire)
+    await assert.rejects(() => smart.groups(new SmartView('people', true), 0), err => err instanceof AccessDeniedError && isAccessDenied(err))
+    await assert.rejects(() => byDate(api, wire, 'https://example.test:5001', true, [{ start_time: 1, end_time: 2 }], 0), err => err instanceof AccessDeniedError && isAccessDenied(err))
+    await assert.rejects(() => keywordPage(api, wire, true, 'cat', 0), err => err instanceof AccessDeniedError && isAccessDenied(err))
+  }
+
+  // Video list_with_filter returning 101 falls back to legacy list(type="video")
+  const calls = []
+  const fallbackWire = {
+    async post(_url, _headers, body) {
+      const q = new URLSearchParams(body)
+      calls.push([q.get('api'), q.get('method'), q.get('item_type'), q.get('type')])
+      if (q.get('method') === 'login') return { success: true, data: { sid: 's', synotoken: 't' } }
+      if (q.get('method') === 'list_with_filter') return { success: false, error: { code: 101 } }
+      return { success: true, data: { list: [] } }
+    }
+  }
+  const fallbackApi = new Photos('https://example.test:5001', fallbackWire)
+  await fallbackApi.login('user', 'pass', '')
+  const batch = await fallbackApi.list(true, true, 0)
+  assert.equal(batch.count, 0)
+  assert.deepEqual(calls.slice(1), [
+    ['SYNO.FotoTeam.Browse.Item', 'list_with_filter', '[-2]', null],
+    ['SYNO.FotoTeam.Browse.Item', 'list', null, '"video"']
+  ])
+})
+
+test('PhotoSearch filter and album scope builders bind reactive state via this instead of pass-by-value booleans', () => {
+  const searchSource = fs.readFileSync(new URL('../entry/src/main/ets/views/PhotoSearch.ets', import.meta.url), 'utf8')
+  assert.doesNotMatch(searchSource, /chip\([^)]*active\s*:\s*boolean/, 'must not pass reactive active boolean by value to @Builder')
+  assert.match(searchSource, /filter\(label:\s*string,\s*value:\s*string\)[^}]*this\.kind\s*===\s*value/)
+  assert.match(searchSource, /albumChip\(label:\s*string,\s*value:\s*SearchScope\)[^}]*this\.scope\s*===\s*value/)
+  assert.match(searchSource, /spaceDenied/)
 })

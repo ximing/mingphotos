@@ -1,5 +1,5 @@
 import { EmptyPhotos } from './BrandArt'
-import { Frame, isSessionExpired } from '../core/Library'
+import { Frame, isAccessDenied, isSessionExpired } from '../core/Library'
 import { Library } from '../core/Media'
 import { SmartGroup, SmartView, smartTitle } from '../core/Smart'
 import type { SmartKind } from '../core/Smart'
@@ -91,9 +91,11 @@ export struct SmartGroups {
   @Prop visible: boolean = true
   select: (group: SmartGroup) => void = () => {}
   expired: () => void = () => {}
+  onSwitchPersonal?: () => void = undefined
   @State private loading: boolean = false
   @State private more: boolean = true
   @State private error: string = ''
+  @State private spaceDenied: boolean = false
   @State private count: number = 0
   @State private columns: number = 1
   private source: Feed<SmartGroup> = new Feed<SmartGroup>()
@@ -111,6 +113,7 @@ export struct SmartGroups {
     this.cursor = 0
     this.count = 0
     this.loading = false
+    this.spaceDenied = false
     this.more = true
     this.load()
   }
@@ -119,6 +122,7 @@ export struct SmartGroups {
     if (!this.library || this.loading || !this.more) return
     const generation = this.generation
     this.error = ''
+    this.spaceDenied = false
     this.loading = true
     try {
       const page = await this.library.smart.groups(this.view, this.cursor)
@@ -134,7 +138,13 @@ export struct SmartGroups {
       this.source.sync(this.source.items.concat(next), (group: SmartGroup) => String(group.id))
     } catch (e) {
       if (generation !== this.generation) return
-      this.error = (e as Error).message || '暂时无法读取此分类'
+      if (this.view.team && !this.library.demo && isAccessDenied(e)) {
+        this.spaceDenied = true
+        this.error = ''
+      } else {
+        this.spaceDenied = false
+        this.error = (e as Error).message || '暂时无法读取此分类'
+      }
       if (isSessionExpired(e)) this.expired()
     } finally {
       if (generation === this.generation) this.loading = false
@@ -199,6 +209,21 @@ export struct SmartGroups {
     Column({ space: 12 }) {
       if (this.loading) {
         LoadingProgress().width(30).height(30).color($r('app.color.icon_accent'))
+      } else if (this.spaceDenied) {
+        EmptyPhotos()
+        Text('当前账号暂未开通共享空间').fontSize(16).fontWeight(FontWeight.Medium)
+          .fontColor($r('app.color.text_primary')).textAlign(TextAlign.Center)
+        Text('该群晖账号尚未开启共享空间或缺少读取权限。如需浏览，请由管理员在群晖 Synology Photos「设置 → 共享空间」中开启访问权限。')
+          .fontSize(14).lineHeight(22).fontColor($r('app.color.text_muted')).textAlign(TextAlign.Center)
+          .constraintSize({ maxWidth: 320 })
+        Row({ space: 10 }) {
+          if (this.onSwitchPersonal) {
+            Button('切回个人空间').fontSize(14).backgroundColor($r('app.color.brand_accent'))
+              .fontColor($r('app.color.brand_on_accent')).onClick(() => this.onSwitchPersonal?.())
+          }
+          Button('重新检查').fontSize(14).backgroundColor($r('app.color.bg_chip'))
+            .fontColor($r('app.color.brand_text')).onClick(() => this.load())
+        }
       } else if (this.error || this.more) {
         if (this.error) {
           Text(this.error).fontSize(14).fontColor($r('app.color.error_text')).textAlign(TextAlign.Center)
@@ -224,7 +249,7 @@ export struct SmartGroups {
       .padding({ left: 15, right: 15, top: 10 }).scrollBar(BarState.Auto)
       .visibility(this.visible ? Visibility.Visible : Visibility.None)
       .onReachEnd(() => {
-        if (this.visible && this.count && !this.error) this.load()
+        if (this.visible && this.count && !this.error && !this.spaceDenied) this.load()
       })
       .onAreaChange((_: Area, area: Area) => {
         const w = Number(area.width)

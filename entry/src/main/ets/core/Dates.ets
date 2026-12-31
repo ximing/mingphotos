@@ -1,6 +1,6 @@
 import type { TimeWindow } from './Discovery'
 import { inside } from './Discovery'
-import { Batch, Photos, form, frameFrom, explain, PAGE_SIZE, SessionExpiredError } from './Library'
+import { AccessDeniedError, Batch, Photos, form, frameFrom, explain, PAGE_SIZE, SessionExpiredError, isSpaceDeniedCode } from './Library'
 import { Wire } from './Wire'
 
 export async function byDate(api: Photos, wire: Wire, origin: string,
@@ -24,6 +24,7 @@ export async function byDate(api: Photos, wire: Wire, origin: string,
   if (!result.success) {
     const code = result.error?.code ?? 0
     if ([106, 107, 119].includes(code)) throw new SessionExpiredError(explain(code, false))
+    if (isSpaceDeniedCode(code)) throw new AccessDeniedError(explain(code, false))
     throw new Error(explain(code, false))
   }
   const rows = result.data?.list

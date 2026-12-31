@@ -1,4 +1,4 @@
-import { Batch, Frame, PAGE_SIZE, Photos, SessionExpiredError, explain, form, frameFrom } from './Library'
+import { AccessDeniedError, Batch, Frame, PAGE_SIZE, Photos, SessionExpiredError, explain, form, frameFrom, isSpaceDeniedCode } from './Library'
 import type { ResultData, Transport } from './Library'
 import type { TimeWindow } from './Discovery'
 
@@ -154,7 +154,7 @@ export class Gallery {
     if (!result.success) {
       const code = result.error?.code ?? 0
       if ([106, 107, 119].includes(code)) throw new SessionExpiredError(explain(code, false))
-      if ([105, 801, 803].includes(code)) throw new Error('没有此空间或文件夹的读取权限')
+      if (isSpaceDeniedCode(code)) throw new AccessDeniedError('没有此空间或文件夹的读取权限')
       throw new Error(explain(code, false))
     }
     if (!result.data) throw new Error('无法识别群晖返回的内容')
