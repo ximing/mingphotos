@@ -355,7 +355,10 @@ export class Wire implements Transport {
       if (overflow) throw new Error('视频响应超出分段读取上限')
       throw e as Error
     }
-    if (overflow || !used) throw new Error('此播放源未返回分段数据')
+    if (overflow) throw new Error('视频响应超出分段读取上限')
+    // A canceled seek must not populate the compact cache of the next player.
+    if (call.canceled || this.closed) throw new RequestCanceledError()
+    if (!used) throw new Error('此播放源未返回分段数据')
     const bytes = (used === collected.length ? collected.buffer : collected.slice(0, used).buffer) as ArrayBuffer
     // Short companion movies can be served as 200 even when we request a range.
     if (result.statusCode === 200 && bytes && bytes.byteLength >= 12 &&

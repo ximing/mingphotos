@@ -8,8 +8,23 @@ import { recordDiag } from '../core/Diag'
 
 let releaseBarrier: Promise<void> = Promise.resolve()
 
+export interface DetailAction {
+  title: string
+  icon: Resource
+  run: () => void
+  destructive?: boolean
+}
+
+// Read the active player's controls only when opening More. Progress ticks
+// stay local to the player, including during continuous playback.
+export class PlayerMenu {
+  read?: () => DetailAction[]
+}
+
 @Component
 export struct Player {
+  menu: PlayerMenu = new PlayerMenu()
+  private readonly readActions = (): DetailAction[] => this.playbackActions()
   library?: Library
   item: Frame = new Frame()
   embedded: boolean = false
@@ -17,6 +32,8 @@ export struct Player {
   onExit: () => void = () => {}
   @State private state: string = 'loading'
   @State private message: string = ''
+  @State private bufferText: string = ''
+  @State private slow: boolean = false
   @State private playhead: number = 0
   @State private length: number = 0
   @State private marks: number[] = []
@@ -38,9 +55,14 @@ export struct Player {
   private sliding: boolean = false
   private pendingSeek: number = 0
   private timer: number = -1
+  private monitor: number = -1
+  private lastProgress: number = 0
+  private bufferStart: number = -1
+  private bufferPercent: number = -1
   @StorageProp('foreground') @Watch('pauseHidden') foreground: boolean = true
 
   aboutToAppear(): void {
+    this.menu.read = this.readActions
     if (this.item.video()) this.marks = this.library?.moments(this.item) ?? []
   }
 
@@ -57,6 +79,7 @@ export struct Player {
     const p = this.player
     if (!p) return
     try {
+      this.clearBufferNotice()
       p.seek(Math.max(0, (second - 3) * 1000), media.SeekMode.SEEK_CLOSEST)
       if (p.state !== 'playing') p.play().catch(() => {})
     } catch (_) {}
@@ -88,21 +111,124 @@ export struct Player {
     if (p) this.applyVolume(p)
   }
 
-  private switchStream(): void {
-    const resumeMs = this.playhead
-    this.alternative = !this.alternative
-    this.pendingSeek = resumeMs > 1000 ? resumeMs : 0
+  private clearBufferNotice(): void {
+    this.lastProgress = Date.now()
+    this.bufferStart = -1
+    this.bufferPercent = -1
+    if (this.bufferText) this.bufferText = ''
+    if (this.slow) this.slow = false
+  }
+
+  private stopMonitoring(): void {
+    clearInterval(this.monitor)
+    this.monitor = -1
+    this.clearBufferNotice()
+  }
+
+  private monitorPlayback(id: number): void {
+    this.stopMonitoring()
+    if (this.item.sample || this.embedded) return
+    // Some network streams stop advancing without sending BUFFERING_START.
+    this.monitor = setInterval(() => this.checkBuffer(id), 400)
+  }
+
+  private buffering(id: number, kind: media.BufferingInfoType, value: number): void {
+    if (id !== this.generation || this.state !== 'playing' || this.sliding || !this.foreground) return
+    if (kind === media.BufferingInfoType.BUFFERING_START) {
+      if (this.bufferStart < 0) this.bufferStart = Date.now()
+    } else if (kind === media.BufferingInfoType.BUFFERING_END) {
+      // Keep the no-progress clock running until playback actually advances.
+      this.bufferStart = -1
+      this.bufferPercent = -1
+      this.checkBuffer(id)
+    } else if (kind === media.BufferingInfoType.BUFFERING_PERCENT && this.bufferStart >= 0) {
+      this.bufferPercent = Number.isFinite(value) && value >= 0 && value < 100 ? Math.floor(value) : -1
+    }
+  }
+
+  private checkBuffer(id: number): void {
+    if (id !== this.generation || this.state !== 'playing') return
+    if (!this.foreground || this.sliding) {
+      this.clearBufferNotice()
+      return
+    }
+    const now = Date.now()
+    const elapsed = now - this.lastProgress
+    const signaled = this.bufferStart >= 0 && now - this.bufferStart >= 300
+    const visible = signaled || elapsed >= 1600
+    const slow = elapsed >= 6000
+    const percent = this.bufferPercent >= 0 ? ' ' + this.bufferPercent + '%' : ''
+    const notice = visible ? (slow ? '缓冲较慢' : '正在缓冲') + percent : ''
+    if (this.slow !== slow) this.slow = slow
+    if (this.bufferText !== notice) this.bufferText = notice
+  }
+
+  private positionChanged(id: number, ms: number): void {
+    if (id !== this.generation || this.sliding || !Number.isFinite(ms)) return
+    const position = Math.max(0, ms)
+    if (position === this.playhead) return
+    this.playhead = position
+    this.clearBufferNotice()
+  }
+
+  private rememberPosition(): void {
+    if (this.playhead > 0 && (!this.length || this.playhead < this.length)) this.pendingSeek = this.playhead
+  }
+
+  private retry(): void {
+    this.rememberPosition()
     this.start()
   }
 
-  pauseHidden(): void {
-    if (!this.foreground && this.player?.state === 'playing') this.player.pause().catch(() => {})
+  private switchStream(): void {
+    this.alternative = !this.alternative
+    this.retry()
   }
 
-  aboutToDisappear(): void { this.release() }
+  pauseHidden(): void {
+    if (!this.foreground) {
+      this.clearBufferNotice()
+      if (this.player?.state === 'playing') this.player.pause().catch(() => {})
+    }
+  }
+
+  aboutToDisappear(): void {
+    if (this.menu.read === this.readActions) this.menu.read = undefined
+    this.release()
+  }
+
+  private playbackActions(): DetailAction[] {
+    const p = this.player
+    if (!p || !this.isControlReady(p)) return []
+    const actions: DetailAction[] = []
+    if (this.item.video()) {
+      actions.push({
+        title: '记住这一刻', icon: $r('sys.symbol.bookmark'),
+        run: () => this.mark(Math.floor(Math.min(this.playhead, Math.max(0, this.length - 1)) / 1000), false)
+      })
+    }
+    actions.push({
+      title: '播放倍速 · ' + this.speedLabels[this.speedIndex], icon: $r('sys.symbol.video_speed'),
+      run: () => this.cycleSpeed()
+    })
+    actions.push({
+      title: this.muted ? '取消静音' : '静音',
+      icon: this.muted ? $r('sys.symbol.speaker_wave_2') : $r('sys.symbol.speaker_slash'),
+      run: () => this.toggleMute()
+    })
+    if (this.item.video() && !this.item.sample && !this.embedded) {
+      actions.push({
+        title: this.alternative ? '切换到原画' : '切换到流畅', icon: $r('sys.symbol.film'),
+        run: () => this.switchStream()
+      })
+    }
+    return actions
+  }
 
   private release(): void {
     ++this.generation
+    this.stopMonitoring()
+    this.sliding = false
     clearTimeout(this.timer)
     this.src?.stop()
     this.src = undefined
@@ -119,6 +245,7 @@ export struct Player {
     if (player) {
       try { player.off('error') } catch (_) {}
       try { player.off('timeUpdate') } catch (_) {}
+      try { player.off('bufferingUpdate') } catch (_) {}
       try { player.off('durationUpdate') } catch (_) {}
       try { player.off('stateChange') } catch (_) {}
       const prev = releaseBarrier
@@ -137,6 +264,7 @@ export struct Player {
 
   private fail(id: number, msg: string): void {
     if (id !== this.generation) return
+    this.rememberPosition()
     this.release()
     if (this.item.video() && !this.alternative && !this.item.sample) {
       this.alternative = true
@@ -173,8 +301,9 @@ export struct Player {
         recordDiag('player', 'avplayer_error', 'code=' + String(err.code) + ' ' + (err.message ?? ''))
         this.fail(id, failure)
       })
-      p.on('timeUpdate', (ms: number) => {
-        if (this.generation === id && !this.sliding) this.playhead = Math.max(0, ms)
+      p.on('timeUpdate', (ms: number) => this.positionChanged(id, ms))
+      p.on('bufferingUpdate', (kind: media.BufferingInfoType, value: number) => {
+        this.buffering(id, kind, value)
       })
       p.on('durationUpdate', (ms: number) => {
         if (this.generation === id) this.length = Math.max(0, ms)
@@ -193,16 +322,26 @@ export struct Player {
             if (this.speedIndex !== 0) this.applySpeed(p)
             if (this.muted) this.applyVolume(p)
             const targetSeek = this.pendingSeek
-            this.pendingSeek = 0
-            if (targetSeek > 0 && targetSeek < this.length) {
-              try { p.seek(targetSeek, media.SeekMode.SEEK_CLOSEST) } catch (_) {}
+            if (targetSeek > 0 && (this.length <= 0 || targetSeek < this.length)) {
+              try {
+                p.seek(targetSeek, media.SeekMode.SEEK_CLOSEST)
+                this.playhead = targetSeek
+              } catch (_) {}
             }
-            clearTimeout(this.timer)
+            this.pendingSeek = 0
             if (this.foreground) p.play().catch(() => this.fail(id, failure))
-            else this.state = 'paused'
+            else {
+              clearTimeout(this.timer)
+              this.state = 'paused'
+            }
           } else if (state === 'playing' || state === 'paused') {
+            clearTimeout(this.timer)
+            if (state === 'playing' && this.state !== 'playing') this.monitorPlayback(id)
+            if (state === 'paused') this.stopMonitoring()
             this.state = state
           } else if (state === 'completed') {
+            clearTimeout(this.timer)
+            this.stopMonitoring()
             this.state = state
             this.onEnd()
           }
@@ -225,7 +364,9 @@ export struct Player {
           this.src = new VideoSource(wire, api, url, body)
           m.setMediaResourceLoaderDelegate(this.src)
         }
-        await p.setMediaSource(m)
+        // Retain the adaptive startup threshold. This is a buffer capacity
+        // preference, not a guarantee of a fixed number of playable seconds.
+        await p.setMediaSource(m, { preferredBufferDuration: 20 })
       }
     } catch (_) {
       this.fail(id, this.embedded ? '没有找到可播放的内嵌动态片段' : failure)
@@ -240,36 +381,67 @@ export struct Player {
     else p.play().catch(() => this.fail(id, '播放失败，请重试'))
   }
 
+  @Builder
+  bufferNotice() {
+    Column({ space: 10 }) {
+      Row({ space: 9 }) {
+        LoadingProgress().color($r('app.color.icon_accent')).width(20).height(20)
+        Text(this.bufferText).fontSize(14).fontColor($r('app.color.text_primary'))
+      }
+      if (this.slow) {
+        Row({ space: 10 }) {
+          Button('从这里重试').fontSize(13).height(36)
+            .fontColor($r('app.color.brand_text')).backgroundColor($r('app.color.bg_chip'))
+            .onClick(() => this.retry())
+          if (this.item.video() && !this.alternative) {
+            Button('切到流畅').fontSize(13).height(36)
+              .fontColor($r('app.color.brand_on_accent')).backgroundColor($r('app.color.brand_accent'))
+              .onClick(() => this.switchStream())
+          }
+        }
+      }
+    }.padding({ top: 12, bottom: 12, left: 16, right: 16 })
+      .backgroundColor($r('app.color.bg_surface')).borderRadius(22)
+      .align(Alignment.Center)
+  }
+
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
       XComponent({ id: 'player' + this.item.key(), type: XComponentType.SURFACE, controller: this.control })
+        // Keep HDR video at SDR luminance without changing the rest of the window.
+        .hdrBrightness(0)
         .onLoad(() => { this.start() })
         .onDestroy(() => this.release())
         .width('100%').height('100%').backgroundColor($r('app.color.bg_page'))
       if (this.state === 'loading') {
         Column({ space: 14 }) {
           LoadingProgress().color($r('app.color.icon_accent')).width(34).height(34)
-          Text(this.embedded ? '正在检查原图中的短片' : '正在载入…').fontSize(13).fontColor($r('app.color.text_primary'))
+          Text(this.pendingSeek > 0 ? '正在从 ' + duration(this.pendingSeek / 1000) + ' 继续播放…' :
+            this.embedded ? '正在检查原图中的短片' : '正在载入…')
+            .fontSize(13).fontColor($r('app.color.text_primary'))
         }.width('100%').height('100%').justifyContent(FlexAlign.Center)
       } else if (this.message) {
         Column({ space: 18 }) {
           Text(this.message).fontSize(14).fontColor($r('app.color.text_primary')).textAlign(TextAlign.Center)
           Row({ space: 16 }) {
             Button('返回封面').fontColor($r('app.color.brand_text')).backgroundColor($r('app.color.bg_chip')).onClick(() => this.onExit())
-            Button('重试').fontColor($r('app.color.brand_on_accent')).backgroundColor($r('app.color.brand_accent')).onClick(() => {
+            Button(this.pendingSeek > 0 ? '从这里重试' : '重试').fontColor($r('app.color.brand_on_accent')).backgroundColor($r('app.color.brand_accent')).onClick(() => {
               this.alternative = false
-              this.pendingSeek = 0
-              this.start()
+              this.retry()
             })
           }
         }.width('100%').height('100%').padding(28).justifyContent(FlexAlign.Center)
       } else {
+        if (this.bufferText) {
+          Column() {
+            this.bufferNotice()
+          }.width('100%').height('100%').padding({ bottom: this.marks.length > 0 ? 106 : 62 })
+            .justifyContent(FlexAlign.Center)
+        }
         Column({ space: 6 }) {
-          if (this.item.video()) {
+          if (this.item.video() && this.marks.length > 0) {
             Scroll() {
               Row({ space: 9 }) {
-                Button('记住这一刻').fontSize(13).height(33).fontColor($r('app.color.brand_text')).backgroundColor($r('app.color.bg_chip_active'))
-                  .onClick(() => this.mark(Math.floor(Math.min(this.playhead, Math.max(0, this.length - 1)) / 1000), false))
                 ForEach(this.marks, (s: number) => {
                   Row({ space: 5 }) {
                     Button() {
@@ -287,26 +459,6 @@ export struct Player {
               }.padding({ left: 14, right: 14 })
             }.scrollable(ScrollDirection.Horizontal).align(Alignment.Start).width('100%').height(41).scrollBar(BarState.Off)
           }
-          Row({ space: 8 }) {
-            Blank()
-            Button(this.speedLabels[this.speedIndex])
-              .fontSize(12).height(30).fontColor($r('app.color.text_primary')).backgroundColor($r('app.color.bg_surface'))
-              .padding({ left: 10, right: 10 })
-              .accessibilityText('切换播放倍速，当前 ' + this.speedLabels[this.speedIndex])
-              .onClick(() => this.cycleSpeed())
-            Button(this.muted ? '已静音' : '声音')
-              .fontSize(12).height(30).fontColor(this.muted ? $r('app.color.brand_text') : $r('app.color.text_primary')).backgroundColor($r('app.color.bg_surface'))
-              .padding({ left: 10, right: 10 })
-              .accessibilityText(this.muted ? '取消静音' : '静音')
-              .onClick(() => this.toggleMute())
-            if (this.item.video() && !this.item.sample && !this.embedded) {
-              Button(this.alternative ? '流畅流' : '原画')
-                .fontSize(12).height(30).fontColor($r('app.color.brand_text')).backgroundColor($r('app.color.bg_surface'))
-                .padding({ left: 10, right: 10 })
-                .accessibilityText('切换视频清晰度，当前 ' + (this.alternative ? '流畅流' : '原画'))
-                .onClick(() => this.switchStream())
-            }
-          }.width('100%').padding({ left: 14, right: 14 })
           Row({ space: 6 }) {
             Button({ type: ButtonType.Circle }) {
               SymbolGlyph(this.state === 'playing' ? $r('sys.symbol.pause_fill') : $r('sys.symbol.play_fill'))
@@ -318,6 +470,7 @@ export struct Player {
               .layoutWeight(1).selectedColor($r('app.color.brand_accent')).trackColor($r('app.color.bg_surface_soft'))
               .blockSize({ width: 13, height: 13 })
               .onChange((v: number, mode: SliderChangeMode) => {
+                this.clearBufferNotice()
                 this.sliding = mode === SliderChangeMode.Begin || mode === SliderChangeMode.Moving
                 this.playhead = v
                 if (!this.sliding && this.length > 0) {

@@ -1,4 +1,4 @@
-import { PrivacySheet } from '../views/PrivacySheet'
+import { PrivacyGate, PrivacySheet } from '../views/PrivacySheet'
 import { display, SymbolGlyphModifier } from '@kit.ArkUI'
 import { albumCapable, backupFor } from '../core/Backup'
 import { backupOwner, forgetBackup } from '../core/BackupStore'
@@ -34,11 +34,13 @@ import { Viewer } from '../views/Viewer'
 const ALBUMS = 4
 
 interface LocalRecord { owner: string; items?: Selection[] }
+interface PrivacyConsent { accepted?: boolean }
 
 @Entry
 @Component
 struct Index {
   @State private policyMode: string = ''
+  @State private privacyReady: boolean = false
   @State private connected: boolean = false
   @State private restoring: boolean = true
   @State private restoreIssue: string = ''
@@ -159,6 +161,43 @@ struct Index {
   aboutToAppear(): void {
     try { if (display.isFoldable()) display.on('foldStatusChange', this.fold) } catch (_) {}
     this.book = new Picks(this.ctx.filesDir)
+    this.privacyReady = this.readPrivacy()
+    if (this.privacyReady) this.startSession()
+  }
+
+  private privacyFile(): string { return this.ctx.filesDir + '/privacy-consent.json' }
+
+  private readPrivacy(): boolean {
+    try {
+      const saved = JSON.parse(fs.readTextSync(this.privacyFile())) as PrivacyConsent
+      return saved.accepted === true
+    } catch (_) {
+      return false
+    }
+  }
+
+  private acceptPrivacy(): void {
+    const file = this.privacyFile()
+    const text = '{"accepted":true}'
+    try {
+      saveFile(file + '.tmp', text)
+      if (fs.readTextSync(file + '.tmp') !== text) throw new Error()
+      fs.renameSync(file + '.tmp', file)
+    } catch (_) {
+      discard(file + '.tmp')
+      this.toast('无法保存你的选择，请检查本机可用空间')
+      return
+    }
+    this.privacyReady = true
+    this.policyMode = ''
+    this.startSession()
+  }
+
+  private declinePrivacy(): void {
+    try { this.ctx.terminateSelf() } catch (_) {}
+  }
+
+  private startSession(): void {
     try { this.previous = readAddress(fs.readTextSync(this.ctx.filesDir + '/address.json')) }
     catch (_) { this.previous = undefined }
     if (this.previous) {
@@ -167,7 +206,7 @@ struct Index {
       this.account = this.previous.account
     }
     if (this.openPick.startsWith('d') &&
-      this.book.items().some((p: Selection) => p.key === this.openPick)) this.connect('', '', true)
+      this.book?.items().some((p: Selection) => p.key === this.openPick)) this.connect('', '', true)
     else this.restore()
   }
 
@@ -965,8 +1004,8 @@ struct Index {
         Row({ space: 10 }) {
           Image($r('app.media.logo')).width(34).height(34).borderRadius(9)
           if (this.rail() > 80) {
-            Text('帧藏').fontWeight(FontWeight.Bold).fontColor($r('app.color.text_primary'))
-              .letterSpacing(2).fontSize(22)
+            Text('帧藏相册').fontWeight(FontWeight.Bold).fontColor($r('app.color.text_primary'))
+              .maxLines(1).fontSize(16)
           }
         }.margin({ top: 12, bottom: 20 })
       }
@@ -1308,7 +1347,7 @@ struct Index {
       Button(this.library?.demo ? '退出演示，连接群晖' : '退出登录并清除本机记录')
         .backgroundColor($r('app.color.bg_chip')).fontColor($r('app.color.brand_text')).width('100%').height(50).fontSize(15)
         .onClick(() => this.requestLeave())
-      Text('帧藏   0.3.0').fontSize(12).fontColor($r('app.color.text_muted'))
+      Text('帧藏相册  0.3.1').fontSize(12).fontColor($r('app.color.text_muted'))
     }.width('100%')
   }
 
@@ -1358,7 +1397,13 @@ struct Index {
   @Builder
   content() {
     Stack() {
-      if (this.decision) {
+      if (!this.privacyReady) {
+        PrivacyGate({ hinge: this.hinge, onOpen: () => { this.policyMode = 'gate' },
+          onAccept: () => this.acceptPrivacy(), onDecline: () => this.declinePrivacy() })
+        if (this.policyMode === 'gate') {
+          PrivacySheet({ hinge: this.hinge, onAnswer: () => { this.policyMode = '' } })
+        }
+      } else if (this.decision) {
         ConfirmConnection({ step: this.decision, fromIp: this.previous?.ip ?? '', toIp: this.ip.trim(),
           answer: (choice: string) => this.answer(choice) })
       } else if (!this.connected && this.restoreIssue) {

@@ -9,8 +9,8 @@ export struct BrandBanner {
     Flex({ direction: this.tall ? FlexDirection.Column : FlexDirection.Row,
       justifyContent: FlexAlign.Center, alignItems: ItemAlign.Center }) {
       Column({ space: this.compact ? 3 : 6 }) {
-        Text('帧藏').fontWeight(FontWeight.Bold).letterSpacing(3)
-          .minFontSize(22).maxFontSize(this.large ? 46 : this.compact ? 29 : 36).maxLines(1)
+        Text('帧藏相册').fontWeight(FontWeight.Bold).letterSpacing(0)
+          .minFontSize(18).maxFontSize(this.large ? 36 : this.compact ? 24 : 30).maxLines(1)
           .fontColor($r('app.color.banner_ink'))
         Text('ZHENCANG').fontWeight(FontWeight.Medium).letterSpacing(this.compact ? 1.5 : 2.5)
           .minFontSize(8).maxFontSize(this.large ? 13 : this.compact ? 10 : 11).maxLines(1)

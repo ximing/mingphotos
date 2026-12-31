@@ -40,6 +40,19 @@ test('trial notice explains album scanning and revocation without changing the p
   assert.match(sheet, /policySections\(albumCapable\(\)\)/)
 })
 
+test('first launch asks for the privacy policy before login or the offline demo', () => {
+  assert.match(page, /PrivacyGate/)
+  assert.match(page, /terminateSelf/)
+  assert.match(page, /privacy-consent\.json/)
+  assert.match(page, /if \(!this\.privacyReady\)/)
+  const gate = read('entry/src/main/ets/views/PrivacySheet.ets')
+  assert.match(gate, /同意并继续/)
+  assert.match(gate, /不同意/)
+  assert.match(gate, /查看《隐私政策》/)
+  assert.match(login, /《隐私政策》/)
+  assert.match(login, /登录和离线演示前/)
+})
+
 test('offline backup offers the same album controls as the installed edition', () => {
   assert.match(page, /this\.supportsAlbums = albumCapable\(\)/)
   assert.doesNotMatch(page, /demo\s*\|\|\s*albumCapable/)

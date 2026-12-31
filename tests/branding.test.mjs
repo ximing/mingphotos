@@ -15,11 +15,13 @@ test('the app, launcher and privacy policy share the same identity', () => {
   assert.equal(app.label, '$string:app_name')
   assert.equal(module.abilities.find(a => a.name === module.mainElement).label, app.label)
   const name = names.find(s => s.name === 'app_name').value
-  assert.equal(name, '帧藏')
+  assert.equal(name, '帧藏相册')
   const policy = read('docs/privacy.zh-CN.json')
   assert.equal(policy.title, name + '隐私政策')
   const intro = policy.sections[0].paragraphs[0]
-  assert.ok(intro.includes('「帧藏相册」') && intro.includes('「' + name + '」') && intro.includes(app.bundleName))
+  assert.ok(intro.includes('「' + name + '」') && intro.includes(app.bundleName))
+  assert.equal(app.versionName, '0.3.1')
+  assert.equal(app.versionCode, 10010)
 })
 
 test('the launcher uses a layered icon and the splash uses its flattened image', () => {

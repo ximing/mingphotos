@@ -127,11 +127,13 @@ export struct Connect {
             Text(this.fromCard ? '登录后查看精选原片' : '连接群晖相册')
               .fontSize(this.layout.spacious ? 30 : this.layout.compact ? 22 : 24)
               .fontWeight(FontWeight.Bold).fontColor($r('app.color.text_primary')).layoutWeight(1)
-            Button('隐私政策').fontSize(14).fontColor($r('app.color.brand_text')).backgroundColor(Color.Transparent)
-              .height(40).padding({ left: 6, right: 6 }).enabled(!this.busy)
-              .onClick(() => { this.policyMode = 'view' })
-          }.width('100%').margin({ top: this.layout.banner ? this.layout.compact ? 14 : 24 : 0,
-            bottom: this.layout.spacious ? 24 : this.layout.compact ? 12 : 16 })
+            Button('《隐私政策》').fontSize(15).fontColor($r('app.color.brand_text'))
+              .backgroundColor($r('app.color.bg_chip')).height(36).padding({ left: 12, right: 12 })
+              .enabled(!this.busy).onClick(() => { this.policyMode = 'view' })
+          }.width('100%').margin({ top: this.layout.banner ? this.layout.compact ? 14 : 24 : 0 })
+          Text('登录和离线演示前，请先阅读《隐私政策》并选择同意。')
+            .fontSize(14).lineHeight(21).fontColor($r('app.color.text_secondary')).width('100%')
+            .margin({ top: 8, bottom: this.layout.spacious ? 20 : this.layout.compact ? 10 : 14 })
           this.fields()
           if (this.error) {
             Text(this.error).fontColor($r('app.color.error_text')).fontSize(14).lineHeight(21)

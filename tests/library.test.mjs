@@ -1409,3 +1409,263 @@ test('forgetting a NAS item clears its previews, in-flight requests and picks bu
   assert.ok(!fs.existsSync(small) && !fs.existsSync(large))
   app.close(true)
 })
+
+// A deferred range lets the test control network ordering without sleeping.
+const MiB = 1024 * 1024
+function rangePlayer() {
+  const requests = [],
+    writes = [],
+    finished = []
+  const wire = {
+    rangeWithCancel(url, headers, start, count, body) {
+      let resolve, reject
+      const promise = new Promise((yes, no) => {
+        resolve = yes
+        reject = no
+      })
+      const request = { start, count, body, canceled: false, resolve, reject }
+      requests.push(request)
+      return {
+        promise,
+        cancel() {
+          request.canceled = true
+        }
+      }
+    }
+  }
+  const loader = new VideoSource(wire, { headers: () => ({}) }, 'https://example.test/clip', 'scoped-form')
+  const sink = {
+    respondHeader() {},
+    respondData(id, at, bytes) {
+      writes.push([at, bytes.byteLength])
+      return bytes.byteLength
+    },
+    finishLoading(id, code) {
+      finished.push(code)
+    }
+  }
+  const id = loader.open(sink)
+  return {
+    requests,
+    writes,
+    finished,
+    sink,
+    loader,
+    read: (offset, count = -1) => loader.read(id, offset, count),
+    async deliver(index, total = 5 * MiB, size) {
+      const req = requests[index]
+      req.resolve({
+        data: new ArrayBuffer(size ?? Math.min(req.count, total - req.start)),
+        total,
+        mime: 'video/mp4'
+      })
+      await new Promise((resolve) => setImmediate(resolve))
+    }
+  }
+}
+
+test('sequential video reads overlap one future range and never send it out of order', async () => {
+  const p = rangePlayer()
+  p.read(0)
+  assert.equal(p.requests.length, 1)
+  await p.deliver(0)
+  assert.deepEqual(
+    p.requests.map((x) => x.start),
+    [0, MiB, 2 * MiB]
+  )
+  assert.ok(p.requests.every((x) => x.count <= MiB && x.body === 'scoped-form'))
+  await p.deliver(2)
+  assert.deepEqual(p.writes, [[0, MiB]])
+  assert.equal(p.requests.length, 3)
+  await p.deliver(1)
+  assert.deepEqual(p.writes, [
+    [0, MiB],
+    [MiB, MiB],
+    [2 * MiB, MiB]
+  ])
+  assert.equal(p.requests.length, 5)
+  await p.deliver(3)
+  await p.deliver(4)
+  assert.deepEqual(p.finished, [0])
+  assert.equal(p.requests.length, 5)
+  p.loader.stop()
+})
+
+test('seeking reuses a pending range, cancels unrelated requests and blocks late arrivals', async () => {
+  const p = rangePlayer()
+  p.read(0)
+  await p.deliver(0, 10 * MiB)
+  p.read(2 * MiB + 500, 900)
+  assert.equal(p.requests.length, 3)
+  assert.ok(p.requests[1].canceled)
+  assert.ok(!p.requests[2].canceled)
+  await p.deliver(1, 10 * MiB)
+  await p.deliver(2, 10 * MiB)
+  assert.deepEqual(p.writes, [
+    [0, MiB],
+    [2 * MiB + 500, 900]
+  ])
+  p.read(6 * MiB)
+  assert.deepEqual(
+    p.requests.slice(-2).map((x) => x.start),
+    [6 * MiB, 7 * MiB]
+  )
+  p.loader.stop()
+  assert.ok(p.requests.slice(-2).every((x) => x.canceled))
+  await p.deliver(3, 10 * MiB)
+  await p.deliver(4, 10 * MiB)
+  assert.equal(p.writes.length, 2)
+  assert.deepEqual(p.finished, [])
+})
+
+test('full decoder buffers resume from the unsent byte without polling, missing bytes or duplicates', async () => {
+  const p = rangePlayer()
+  let attempt = 0
+  p.sink.respondData = (_, offset, bytes) => {
+    ++attempt
+    if (attempt === 2) return -3
+    const accepted = attempt === 1 ? 127 : bytes.byteLength
+    p.writes.push([offset, accepted])
+    return accepted
+  }
+  p.read(0)
+  await p.deliver(0, 2 * MiB)
+  assert.equal(attempt, 2)
+  assert.ok(p.requests.length <= 2)
+  p.read(127, 75)
+  await wait(0)
+  assert.deepEqual(p.writes, [
+    [0, 127],
+    [127, 75]
+  ])
+  p.read(202)
+  await wait(0)
+  await p.deliver(1, 2 * MiB)
+  assert.deepEqual(p.writes, [
+    [0, 127],
+    [127, 75],
+    [202, MiB - 202],
+    [MiB, MiB]
+  ])
+  assert.deepEqual(p.finished, [0])
+  assert.equal(p.requests.length, 2)
+  p.loader.stop()
+})
+
+test('isolated probes stay small and contiguous finite reads reuse the next block', async () => {
+  const p = rangePlayer()
+  p.read(0, 256)
+  assert.equal(p.requests[0].count, 256)
+  await p.deliver(0)
+  assert.equal(p.requests.length, 1)
+  p.read(256, 16384)
+  await p.deliver(1)
+  p.read(16640, 1000)
+  await wait(0)
+  assert.equal(p.requests.length, 2)
+  assert.deepEqual(p.writes, [
+    [0, 256],
+    [256, 16384],
+    [16640, 1000]
+  ])
+  p.loader.stop()
+})
+
+test('a rejected speculative read is requested again only on demand and a stopped read is never pushed', async () => {
+  const p = rangePlayer()
+  p.read(0)
+  await p.deliver(0, 3 * MiB)
+  p.requests[2].reject(new Error('slow connection'))
+  await wait(0)
+  assert.deepEqual(p.finished, [])
+  assert.equal(p.requests.length, 3)
+  await p.deliver(1, 3 * MiB)
+  assert.equal(p.requests.at(-1).start, 2 * MiB)
+  p.sink.respondData = () => -2
+  await p.deliver(3, 3 * MiB)
+  assert.equal(p.requests.length, 4)
+  assert.deepEqual(p.finished, [])
+  p.loader.stop()
+})
+
+test('aligned finite reads start the following request before the current range arrives', async () => {
+  const p = rangePlayer()
+  p.read(0, MiB)
+  await p.deliver(0, 4 * MiB)
+  p.read(MiB, MiB)
+  assert.deepEqual(
+    p.requests.map((r) => r.start),
+    [0, MiB, 2 * MiB]
+  )
+  await p.deliver(2, 4 * MiB)
+  assert.deepEqual(p.writes, [[0, MiB]])
+  await p.deliver(1, 4 * MiB)
+  p.read(2 * MiB, MiB)
+  await wait(0)
+  assert.deepEqual(p.writes, [
+    [0, MiB],
+    [MiB, MiB],
+    [2 * MiB, MiB]
+  ])
+  assert.equal(p.requests.length, 4)
+  p.loader.stop()
+})
+
+test('shorter 206 responses do not skip data or repeatedly fetch the wrong following range', async () => {
+  const p = rangePlayer()
+  p.read(0)
+  const size = MiB / 4
+  for (let i = 0; i < 5; ++i) {
+    assert.equal(p.requests[i].start, i * size)
+    await p.deliver(i, 5 * size, size)
+  }
+  assert.deepEqual(
+    p.writes,
+    Array.from({ length: 5 }, (_, i) => [i * size, size])
+  )
+  assert.equal(p.requests.length, 5)
+  assert.equal(p.requests[1].count, size)
+  assert.deepEqual(p.finished, [0])
+  p.loader.stop()
+})
+
+test('a synchronous failure to set up prefetch does not invalidate the current read', async () => {
+  const p = rangePlayer()
+  p.read(0)
+  const headers = p.loader.api.headers
+  p.loader.api.headers = () => {
+    throw new Error('unavailable')
+  }
+  p.sink.respondData = (_, at, bytes) => {
+    p.writes.push([at, bytes.byteLength])
+    return -3
+  }
+  await p.deliver(0)
+  assert.deepEqual(p.writes, [[0, MiB]])
+  assert.deepEqual(p.finished, [])
+  p.loader.api.headers = headers
+  p.loader.stop()
+})
+
+test('a canceled request returning a late full MP4 cannot populate a later player cache', async () => {
+  const wire = new Wire('example.test', '10.0.0.2')
+  const url = 'https://example.test/webapi/entry.cgi?method=streaming'
+  let resolve
+  respond = () =>
+    new Promise((done) => {
+      resolve = done
+    })
+  const pending = wire.rangeWithCancel(url, {}, 0, 256)
+  pending.cancel()
+  wire.clearCompact()
+  resolve({ statusCode: 200, body: buffer(image('sun.mp4')), headers: {} })
+  await assert.rejects(pending.promise, /取消/)
+  let requests = 0
+  respond = () => {
+    requests++
+    return { statusCode: 200, body: buffer(image('tide.mp4')), headers: {} }
+  }
+  await wire.range(url, {}, 0, 256)
+  assert.equal(requests, 1)
+  wire.close()
+})

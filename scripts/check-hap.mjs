@@ -39,14 +39,14 @@ for (const name of ['cat_camera', 'paw_photos']) {
   assert.equal(webp.toString('ascii', 8, 12), 'WEBP', path)
   assert.ok(webp.length > 1024, path)
 }
-assert.ok(entry('resources.index').includes(Buffer.from('帧藏')),'安装包缺少帧藏应用名')
+assert.ok(entry('resources.index').includes(Buffer.from('帧藏相册')),'安装包缺少帧藏相册应用名')
 assert.deepEqual([...descriptor.module.deviceTypes].sort(), ['phone','tablet'])
 assert.equal(descriptor.app.minAPIVersion, 60000020)
 const permissions=['ohos.permission.GET_NETWORK_INFO','ohos.permission.INTERNET','ohos.permission.STORE_PERSISTENT_DATA']
 if(process.argv.includes('--album'))permissions.push('ohos.permission.READ_IMAGEVIDEO')
 assert.deepEqual(descriptor.module.requestPermissions.map(p=>p.name).sort(),permissions.sort())
-assert.equal(descriptor.app.versionName,'0.3.0')
-assert.equal(descriptor.app.versionCode,10009)
+assert.equal(descriptor.app.versionName,'0.3.1')
+assert.equal(descriptor.app.versionCode,10010)
 assert.equal(home.orientation, 'auto_rotation_restricted')
 assert.equal(descriptor.module.extensionAbilities[0].type,'form')
 for(const abc of ['ets/modules.abc','ets/widgets.abc'])assert(entry(abc).length>500)

@@ -5,7 +5,8 @@ import { RequestCanceledError } from '../core/Wire'
 import { Hinge, sizeLabel } from '../core/Discovery'
 import { viewerSlots } from '../core/Layout'
 import { Feed, Thumb } from './Feed'
-import { Player } from './Player'
+import { SymbolGlyphModifier } from '@kit.ArkUI'
+import { DetailAction, Player, PlayerMenu } from './Player'
 
 class StillDecodeModifier implements AttributeModifier<ImageAttribute> {
   private full: boolean
@@ -366,6 +367,10 @@ export struct Viewer {
   onToggle: (item: Frame) => void = () => {}
   onNextPage: () => void = () => {}
   @State private details: boolean = false
+  @State private menuOpen: boolean = false
+  @State private menuItems: DetailAction[] = []
+  private menuKey: string = ''
+  private playerMenu: PlayerMenu = new PlayerMenu()
   private slots(): number { return viewerSlots(this.screenWidth, this.screenHeight, this.hinge) }
 
   private metadata(): string {
@@ -387,6 +392,7 @@ export struct Viewer {
   aboutToAppear(): void {
     this.at = Math.max(0, Math.min(this.initial, this.frames.length - 1))
     this.auto = this.continuous
+    this.details = this.hinge.left > 0 || this.hinge.top > 0
     this.playing = this.current().video()
     this.feed.update(this.frames)
     setTimeout(() => this.preload(), 0)
@@ -424,6 +430,7 @@ export struct Viewer {
 
   private choose(index: number): void {
     if (this.at === index || !this.frames[index]) return
+    this.menuOpen = false
     this.waitForNext = false
     this.at = index
     this.onViewed(this.current().selectionKey())
@@ -435,6 +442,7 @@ export struct Viewer {
 
   private finish(): void {
     if (!this.current().video()) {
+      this.menuOpen = false
       this.playing = false
     } else if (this.auto && this.at + 1 < this.frames.length) {
       this.swipe.showNext()
@@ -453,37 +461,112 @@ export struct Viewer {
       .onClick(action)
   }
 
-  private highlight(label: string): boolean {
-    return label === 'auto' ? this.auto : label === 'full' ? this.full : label === 'pick' && this.chosen()
+  private openMore(): void {
+    const item = this.current()
+    if (this.deleting || !item.id) return
+    this.menuKey = item.selectionKey()
+    this.menuItems = this.actionsFor(item)
+    this.menuOpen = true
+  }
+
+  private perform(action: DetailAction): void {
+    // Continuous playback can advance while the menu is visible.
+    this.menuOpen = false
+    if (this.deleting || this.menuKey !== this.current().selectionKey()) return
+    this.menuKey = ''
+    action.run()
+  }
+
+  private actionsFor(item: Frame): DetailAction[] {
+    const items: DetailAction[] = []
+    items.push({
+      title: this.details ? '收起详情' : '查看详情', icon: $r('sys.symbol.info_circle'),
+      run: () => { this.details = !this.details }
+    })
+    if (this.playing) {
+      const playback = this.playerMenu.read?.() ?? []
+      for (const action of playback) items.push(action)
+    }
+    if (item.video()) {
+      items.push({
+        title: this.auto ? '关闭连续播放' : '开启连续播放', icon: $r('sys.symbol.repeat'),
+        run: () => { this.auto = !this.auto; this.waitForNext = false }
+      })
+    } else if (!this.playing) {
+      if (!item.sample) {
+        items.push({
+          title: this.full ? '查看预览' : '查看原图', icon: $r('sys.symbol.picture'),
+          run: () => { this.full = !this.full }
+        })
+      }
+      const companionClip = this.paired()
+      if (item.kind === 'live' || companionClip) {
+        items.push({
+          title: companionClip ? '试播同名短片' : '播放动态', icon: $r('sys.symbol.livephoto'),
+          run: () => { this.embedded = false; this.playing = true }
+        })
+      } else if (!item.sample && /\.jpe?g$/i.test(item.name)) {
+        items.push({
+          title: '查找内嵌动态', icon: $r('sys.symbol.livephoto'),
+          run: () => { this.embedded = true; this.playing = true }
+        })
+      }
+    }
+    // A sparse search can scan a page without adding another match.
+    if (this.canLoad && !this.loading && this.at + 1 === this.frames.length) {
+      items.push({ title: '加载下一页', icon: $r('sys.symbol.chevron_right'), run: () => this.onNextPage() })
+    }
+    if (!this.library?.demo && !this.playing && canDeletePhoto(item)) {
+      items.push({
+        title: '删除群晖原片', icon: $r('sys.symbol.trash'), destructive: true,
+        run: () => this.onDelete(item)
+      })
+    }
+    return items
   }
 
   @Builder
-  option(label: string, action: () => void) {
-    Button(label === 'auto' ? (this.auto ? '连续播放已开' : '连续播放') :
-      label === 'full' ? (this.full ? '查看预览' : '查看原图') :
-      label === 'pick' ? (this.chosen() ? '已加入精选' : '加入精选') : label)
-      .fontColor(this.highlight(label) ? $r('app.color.brand_on_accent') : $r('app.color.brand_text')).fontSize(13)
-      .backgroundColor(this.highlight(label) ? $r('app.color.brand_accent') : $r('app.color.bg_chip')).height(38).onClick(action)
+  moreMenu() {
+    Menu() {
+      ForEach(this.menuItems, (item: DetailAction) => {
+        MenuItem({
+          content: item.title,
+          symbolStartIcon: new SymbolGlyphModifier(item.icon)
+            .fontColor([item.destructive ? $r('app.color.error_text') : $r('app.color.icon_accent')])
+        })
+          .contentFontColor(item.destructive ? $r('app.color.error_text') : $r('app.color.text_primary'))
+          .onClick(() => this.perform(item))
+      }, (item: DetailAction) => item.title)
+    }
   }
 
   build() {
     Column() {
       Row() {
         this.round($r('sys.symbol.arrow_left'), '返回', this.onClose)
-        if (!this.current().video() && (this.hinge.left || this.screenWidth) >= 360) {
-          Blank().width(44)
-        }
         Column({ space: 4 }) {
           Text(day(this.current().stamp)).fontSize(16).fontWeight(FontWeight.Medium).fontColor($r('app.color.text_primary'))
             .maxLines(1).minFontSize(12).maxFontSize(16)
           Text(clock(this.current().stamp) + '  ·  ' + (this.at + 1) + ' / ' + this.frames.length)
             .fontColor($r('app.color.text_secondary')).fontSize(12)
         }.layoutWeight(1)
-        this.round($r('sys.symbol.info_circle'), '查看详情', () => { this.details = !this.details })
-        if (!this.current().video()) {
-          if (this.chosen()) { this.round($r('sys.symbol.heart_fill'), '移出精选', () => this.onToggle(this.current()), true) }
-          else { this.round($r('sys.symbol.heart'), '加入精选', () => this.onToggle(this.current())) }
-        }
+        Button({ type: ButtonType.Circle }) {
+          if (this.deleting) {
+            LoadingProgress().width(22).height(22).color($r('app.color.icon_accent'))
+          } else {
+            Row({ space: 3 }) {
+              Circle().width(4).height(4).fill($r('app.color.icon_accent'))
+              Circle().width(4).height(4).fill($r('app.color.icon_accent'))
+              Circle().width(4).height(4).fill($r('app.color.icon_accent'))
+            }
+          }
+        }.width(44).height(44).backgroundColor($r('app.color.bg_chip'))
+          .accessibilityText(this.deleting ? '正在删除' : '更多')
+          .onClick(() => this.openMore())
+          .bindMenu(this.menuOpen, this.moreMenu, {
+            placement: Placement.BottomRight,
+            onDisappear: () => { this.menuOpen = false; this.menuItems = [] }
+          })
       }.padding({ left: 12, right: this.hinge.left ? this.screenWidth - this.hinge.left + 12 : 12 })
         .height(this.screenHeight < 480 ? 48 : 62).width('100%')
       Flex({ direction: this.hinge.left ? FlexDirection.Row : FlexDirection.Column }) {
@@ -491,7 +574,7 @@ export struct Viewer {
           LazyForEach(this.feed, (f: Frame, index: number) => {
             Stack() {
               if (this.at === index && this.playing) {
-                Player({ library: this.library, item: this.playable(), embedded: this.embedded,
+                Player({ library: this.library, item: this.playable(), embedded: this.embedded, menu: this.playerMenu,
                   onEnd: () => this.finish(), onExit: () => { this.playing = false } })
               } else {
                 Still({
@@ -515,7 +598,7 @@ export struct Viewer {
           .width(this.hinge.left ? undefined : '100%').height(this.hinge.left ? '100%' : undefined)
           .onChange((i: number) => this.choose(i))
         Column({ space: 8 }) {
-          if (this.details || this.hinge.left || this.hinge.top) {
+          if (this.details) {
             Text(this.metadata()).fontSize(13).fontColor($r('app.color.brand_text')).maxLines(2).textAlign(TextAlign.Center)
           }
           if (this.slots() >= 2 && this.frames.length > 1) {
@@ -529,60 +612,21 @@ export struct Viewer {
               this.round($r('sys.symbol.chevron_right'), '下一项', (): void => { this.swipe.showNext() })
             }
           }
-          Text(this.current().name).fontSize(13).fontColor($r('app.color.text_secondary')).maxLines(1)
-            .textOverflow({ overflow: TextOverflow.Ellipsis })
           Row({ space: 10 }) {
-            Scroll() {
-              Row({ space: 9 }) {
-                if (this.current().video()) {
-                  this.option('auto', () => {
-                    this.auto = !this.auto
-                    this.waitForNext = false
-                  })
-                  if (!this.playing) {
-                    this.option('播放', () => { this.playing = true })
-                  }
-                } else if (this.playing) {
-                  this.option('回到照片', () => { this.playing = false })
-                } else {
-                  if (!this.current().sample) {
-                    this.option('full', () => { this.full = !this.full })
-                  }
-                  if (this.current().kind === 'live' || this.paired()) {
-                    this.option(this.paired() ? '试播同名短片' : '播放动态', () => {
-                      this.embedded = false
-                      this.playing = true
-                    })
-                  } else if (!this.current().sample && /\.jpe?g$/i.test(this.current().name)) {
-                    this.option('查找内嵌动态', () => { this.embedded = true; this.playing = true })
-                  }
-                  if (this.current().sample && this.current().kind !== 'live') {
-                    this.option('pick', () => this.onToggle(this.current()))
-                  }
-                }
-                // A sparse search can scan a batch without finding another hit.
-                // Let the user continue from that cursor, or retry after an error.
-                if (this.canLoad && this.at + 1 === this.frames.length) {
-                  if (this.loading) {
-                    LoadingProgress().width(24).height(24).color($r('app.color.icon_accent'))
-                  } else {
-                    this.option('加载下一页', () => this.onNextPage())
-                  }
-                }
-              }.height(40)
-            }.scrollable(ScrollDirection.Horizontal).scrollBar(BarState.Off).height(41).layoutWeight(1)
-            if (!this.library?.demo && !this.playing && canDeletePhoto(this.current())) {
-              Button({ type: ButtonType.Circle }) {
-                if (this.deleting) {
-                  LoadingProgress().width(21).height(21).color($r('app.color.error_text'))
-                } else {
-                  SymbolGlyph($r('sys.symbol.trash')).fontSize('20vp').fontColor([$r('app.color.error_text')])
-                }
-              }.width(44).height(44).backgroundColor($r('app.color.bg_surface_soft'))
-                .accessibilityText(this.deleting ? '正在删除' : '删除群晖原片')
-                .onClick(() => this.onDelete(this.current()))
+            Text(this.current().name).fontSize(13).fontColor($r('app.color.text_secondary'))
+              .maxLines(1).textOverflow({ overflow: TextOverflow.Ellipsis }).layoutWeight(1)
+              .textAlign(this.current().video() ? TextAlign.Center : TextAlign.Start)
+            if (this.canLoad && this.loading && this.at + 1 === this.frames.length) {
+              LoadingProgress().width(22).height(22).color($r('app.color.icon_accent'))
             }
-          }.width('100%')
+            if (!this.current().video()) {
+              if (this.chosen()) {
+                this.round($r('sys.symbol.heart_fill'), '移出精选', () => this.onToggle(this.current()), true)
+              } else {
+                this.round($r('sys.symbol.heart'), '加入精选', () => this.onToggle(this.current()))
+              }
+            }
+          }.width('100%').padding({ left: 6, right: 2 })
         }.width(this.hinge.left ? this.screenWidth - this.hinge.left : '100%')
           .height(this.hinge.top ? this.screenHeight - this.hinge.top : this.hinge.left ? '100%' : undefined)
           .padding({

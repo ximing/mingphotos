@@ -3,6 +3,39 @@ import { Hinge } from '../core/Discovery'
 import { policySections, policyTitle, PolicySection } from '../core/Privacy'
 
 @Component
+export struct PrivacyGate {
+  @Prop hinge: Hinge = new Hinge()
+  onOpen: () => void = () => {}
+  onAccept: () => void = () => {}
+  onDecline: () => void = () => {}
+
+  build() {
+    Stack({ alignContent: Alignment.Center }) {
+      Column().width('100%').height('100%').backgroundColor('#99000000')
+      Column({ space: 14 }) {
+        Text('隐私政策').width('100%').fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.text_primary')).fontSize(22)
+        Text('帧藏相册在你选择同意前，不会连接群晖，也不会读取系统图库。登录时，账号、密码和验证码只发给你填写的服务器。同意后也可以浏览内置样片。请先阅读《隐私政策》。')
+          .fontSize(16).lineHeight(25).fontColor($r('app.color.text_secondary')).width('100%')
+        Button('查看《隐私政策》').fontSize(16).height(44).width('100%')
+          .fontColor($r('app.color.brand_text')).backgroundColor($r('app.color.bg_chip'))
+          .onClick(() => this.onOpen())
+        Row({ space: 12 }) {
+          Button('不同意').fontSize(16).height(46).layoutWeight(1)
+            .fontColor($r('app.color.brand_text')).backgroundColor($r('app.color.bg_chip'))
+            .onClick(() => this.onDecline())
+          Button('同意并继续').fontSize(16).height(46).layoutWeight(1.5)
+            .fontColor($r('app.color.brand_on_accent')).backgroundColor($r('app.color.brand_accent'))
+            .onClick(() => this.onAccept())
+        }.width('100%')
+      }.width('88%').constraintSize({ maxWidth: 440 }).padding(20).borderRadius(20)
+        .backgroundColor($r('app.color.bg_surface'))
+    }.width('100%').height('100%')
+      .padding({ left: this.hinge.right, top: this.hinge.bottom })
+  }
+}
+
+@Component
 export struct PrivacySheet {
   @Prop consent: boolean = false
   @Prop hinge: Hinge = new Hinge()

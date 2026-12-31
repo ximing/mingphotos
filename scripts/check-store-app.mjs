@@ -48,7 +48,7 @@ try {
   assert.equal(inside.app.label,'$string:app_name')
   const resources = join(root,'AppScope/resources/base')
   const labels = JSON.parse(readFileSync(join(resources,'element/string.json')))
-  assert.equal(labels.string.find(s=>s.name==='app_name')?.value,'帧藏')
+  assert.equal(labels.string.find(s=>s.name==='app_name')?.value,'帧藏相册')
   // check-hap.mjs validates both launcher layers and the flat splash resource.
   for(const name of [...names(file), ...names(hap)]) {
     assert(!/\.(p7b|p12|key|cer|pem|csr|map)$|(^|\/)\.env(\.|$)/i.test(name),'包中含有需复查的文件 '+name)
